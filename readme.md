@@ -54,13 +54,68 @@ Ctrl+1/2/3 list/tiles/compact; F2 rename; F3 layout (single/dual/preview); F5/F6
 
 ![filem8 tiles](docs/screenshot.png)
 
-![filem8: views, dual pane, tabs](docs/demo.webp)
-
-The clip is recorded from outside by autodemo driving the real window (`docs/demo.demo`).
-
 ## Design notes
 
 * Immediate mode: the UI is a pure function of state; persistent bits (scroll, split ratio, caret, focus) live in `Ui` keyed by hashed ids.
 * Everything the widgets draw is a backend-neutral display list; `soft` rasterises it on the CPU, so tests need no GPU and `FM8_BACKEND=soft` works everywhere.
 * Minimal dependencies: trash, config parser, image/tar/zip decoders, inotify, MIME sniffing, MD5, glTF are own std-only modules. Honest limits: no progressive JPEG/WebP/AVIF without `full`; TIFF without tiles/planar/CMYK; no EXIF orientation.
 * Tests never touch real files: temp dirs, trash tests set `XDG_DATA_HOME`, thumbnail tests `XDG_CACHE_HOME`.
+
+
+# filem8  viewer 
+podglad plikow metadane view czy nawet sciezka muzyczna spektogram czy nie pamietam jak to sie nazywa XD 
+tylko podglad bez edycji 
+image 3d 2d sound video texture etc excel onlyoffice libreoffice msoffice 
+jpg png webp animp avif mp3 mp4 pdf doc docx 
+latwo rozszerzalne o nowe formaty 
+przelaczanie sie czy pokaz slajdow rowniez 
+
+
+# filem8 
++ time diff viewer 
++ torrents klient
++ 7zip/winrar like client 
++ virtual disks 
++ symlinks 
++ compression extraction 
++ wyswietlanie skrotow klawiszowych i filem8 i viewer 
++ podglad rar tar etc normalnie jak 7zip czy 
++ ogl featuresy od 8zip qbittorrent 
++ tagowanie i grupowanie 
++ pdf viewer 
++ file converter 
+
+
+filem8 ma byc minimalistyczny w miare mozliwosci nie przeciazac uzytkownikow opcjami ale tez nie blokowac i rzecczy takie jak 
+dolphin thunar manfm 7zip winrar qbittorrent filezilla 
+torr - do szukania plikow w sieci tor XD taki bylo tez narzedzie gdzies 
+poprostu w jednym rustowym programie z dobrze dobranym UI/UX 
+dostosowany do tworcow contentu artystow etc czy nawet muzykow 
+
+
+ 
+
+dla jpg png webp standardowych formatow cnie modeli 3d fbx etc i textur chcialbym w miniaturkach plikow widziec zawsze podglad bez ikonek XD 
+pliki textowe moga miec ikonke z .extension narysowana XD i tyle czyli pusty plik i np .exe w srodku znaczek albo .json w ten sposob 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ 
+
+
