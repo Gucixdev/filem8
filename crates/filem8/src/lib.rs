@@ -1,8 +1,8 @@
 pub mod app;
 pub mod archive;
-pub mod convert_jobs;
 pub mod geticons;
 pub mod iconset;
+pub mod modules;
 pub mod preview_pane;
 pub mod settings_ui;
 pub mod thumbs;

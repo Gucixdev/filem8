@@ -31,6 +31,20 @@ Headless render of the real UI: `filem8 --screenshot out.png [DIR] [WxH] [SCALE]
 
 Light build keeps resvg (SVG icons for breeze/Papirus) as its one heavy dependency; `full` adds symphonia/cpal audio and the `image` crate for AVIF/WebP/progressive JPEG.
 
+## Modules
+
+The core is browsing, tabs, copy/cut/paste, rename, trash, bookmarks and the viewer. Everything optional is a module
+(`crates/filem8/src/modules/`): compiled in by a cargo feature, and switched on or off in Settings > Modules
+(`mod.<id> = false` in the settings file) without a rebuild. A module keeps its own state and meets the app in three
+places: the groups it adds to the wheel for a selection, what a picked choice does, and the report of a finished
+background job. Modules are compiled in, not loaded at run time.
+
+| module | feature | adds |
+|---|---|---|
+| `conversions` | `conversions` (default) | Convert, Picture and Pack groups in the wheel (`fm8-convert`) |
+
+`cargo build -p filem8 --no-default-features` builds the plain file manager. Planned modules: filesystem (treemap, usage, mounts), torrents (needs a free MIT library first), command palette, sessions, Quick Look.
+
 ## Feature table (honest)
 
 **done** = implemented and covered by `cargo test`; **built** = implemented, not automatically tested or not seen on real hardware.

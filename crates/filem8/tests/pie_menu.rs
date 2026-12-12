@@ -1,4 +1,5 @@
 //! The right-click wheel: what it offers, and that picking a conversion makes the file on a worker thread.
+#![cfg(feature = "conversions")]
 use filem8::app::App;
 use fm8_ui::*;
 use std::f32::consts::TAU;

@@ -13,16 +13,18 @@ path = "src/main.rs"
 
 [features]
 # Light build: window, images (incl. AVIF), text/code, OBJ/STL. `full` adds SVG, audio waveform + playback, glTF, archives.
-default = ["svg-icons"]
+default = ["svg-icons", "conversions"]
 # SVG icon/thumbnail rasteriser (resvg): the one heavy dependency kept in the light build, for breeze/Papirus themes.
 svg-icons = ["fm8-preview/svg"]
+# Conversions module: Convert / Picture / Pack in the wheel (fm8-convert). Without it the file manager is the plain core.
+conversions = ["dep:fm8-convert"]
 full = ["svg-icons", "fm8-preview/full", "filem8_view/full"]
 
 [dependencies]
 fm8-ui = { path = "../fm8-ui" }
 fm8-core = { path = "../fm8-core" }
 fm8-codec = { path = "../fm8-codec" }
-fm8-convert = { path = "../fm8-convert" }
+fm8-convert = { path = "../fm8-convert", optional = true }
 fm8-preview = { path = "../fm8-preview", default-features = false }
 filem8_view = { path = "../filem8_view", default-features = false }
 winit = "0.30"

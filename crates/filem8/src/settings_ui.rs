@@ -37,7 +37,7 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("layout", "Cycle layout"), ("rename", "Rename"), ("copy", "Copy"), ("cut", "Cut"), ("paste", "Paste"),
     ("bookmark", "Bookmark this folder"), ("settings", "Settings"), ("reload", "Reload"),
 ];
-const SECTIONS: &[&str] = &["General", "Columns", "Appearance", "Shortcuts", "Advanced"];
+const SECTIONS: &[&str] = &["General", "Columns", "Appearance", "Shortcuts", "Advanced", "Modules"];
 
 #[derive(Default)]
 pub struct SettingsState {
@@ -136,6 +136,19 @@ impl App {
                     Kind::Choice(_) | Kind::IconThemes => { let opts: &[&str] = match f.kind { Kind::Choice(o) => o, _ => crate::iconset::theme_choices() }; let (pick, lines) = choice(ui, Id::new("sf").with(i as u64 + 100 * st.section as u64), ctl, opts, &cur); ry += (lines as f32 - 1.0) * 36.0; if let Some(k) = pick { self.prefs.set(f.key, opts[k]); changed = Some(f.key); } }
                 }
             }
+        } else if st.section == 5 {
+            ui.draw().text(content.x, content.y, "Parts you can switch off. A module left out of the build is not listed.", 12.0, t.fg_dim, false);
+            for i in 0..self.modules.len() {
+                let row = rect(content.x, content.y + 30.0 + i as f32 * 52.0, content.w, 48.0);
+                let on = self.module_on(i);
+                let (name, hint) = (self.modules[i].name(), self.modules[i].hint());
+                ui.label(rect(row.x, row.y + 2.0, 270.0, 24.0), name, t.fg);
+                ui.draw().text(row.x, row.y + 26.0, hint, 11.0, t.fg_dim, false);
+                if checkbox(ui, Id::new("smod").with(i as u64), rect(row.x + 290.0, row.y, row.w - 290.0, 36.0), on) {
+                    self.set_module(i, !on);
+                }
+            }
+            if self.modules.is_empty() { ui.draw().text(content.x, content.y + 30.0, "This build has no optional modules.", 12.0, t.fg, false); }
         } else if st.section == 1 {
             ui.draw().text(content.x, content.y, "Columns of the list view. Drag a header edge in the list to resize.", 12.0, t.fg_dim, false);
             for i in 0..self.cols.len() {
