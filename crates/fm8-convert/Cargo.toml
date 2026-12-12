@@ -1,0 +1,9 @@
+[package]
+name = "fm8-convert"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "offline format conversion: own code where it exists, installed tools (ffmpeg, ImageMagick) for the rest"
+
+[dependencies]
+fm8-codec = { path = "../fm8-codec" }

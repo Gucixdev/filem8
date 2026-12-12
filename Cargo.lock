@@ -861,6 +861,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fm8-convert"
+version = "0.1.0"
+dependencies = [
+ "fm8-codec",
+]
+
+[[package]]
 name = "fm8-core"
 version = "0.1.0"
 dependencies = [
