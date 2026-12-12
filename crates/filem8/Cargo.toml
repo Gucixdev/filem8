@@ -22,6 +22,7 @@ full = ["svg-icons", "fm8-preview/full", "filem8_view/full"]
 fm8-ui = { path = "../fm8-ui" }
 fm8-core = { path = "../fm8-core" }
 fm8-codec = { path = "../fm8-codec" }
+fm8-convert = { path = "../fm8-convert" }
 fm8-preview = { path = "../fm8-preview", default-features = false }
 filem8_view = { path = "../filem8_view", default-features = false }
 winit = "0.30"

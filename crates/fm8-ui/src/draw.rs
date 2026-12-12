@@ -33,6 +33,9 @@ pub enum Cmd {
     /// Image scaled to fill `r` (caller computes aspect fit). `tint` multiplies.
     Image { r: Rect, img: Arc<Image>, smooth: bool },
     Line { a: (f32, f32), b: (f32, f32), width: f32, color: Color },
+    /// A slice of a ring around `c`: radii `r0`..`r1`, angles `a0`..`a1` in radians clockwise from the top
+    /// (`a1 - a0` of a full turn is the whole ring; `r0` 0 is a disc).
+    Sector { c: (f32, f32), r0: f32, r1: f32, a0: f32, a1: f32, color: Color, border: Option<(f32, Color)> },
     PushClip(Rect),
     PopClip,
 }
@@ -61,6 +64,9 @@ impl DrawList {
     }
     pub fn line(&mut self, a: (f32, f32), b: (f32, f32), width: f32, color: Color) {
         self.cmds.push(Cmd::Line { a, b, width, color });
+    }
+    pub fn sector(&mut self, c: (f32, f32), r0: f32, r1: f32, a0: f32, a1: f32, color: Color, border: Option<(f32, Color)>) {
+        self.cmds.push(Cmd::Sector { c, r0, r1, a0, a1, color, border });
     }
     pub fn push_clip(&mut self, r: Rect) {
         self.cmds.push(Cmd::PushClip(r));

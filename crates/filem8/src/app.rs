@@ -55,7 +55,7 @@ pub(crate) enum Ctx {
 }
 
 #[derive(Clone, Copy)]
-enum Act { Open, View, NewTab, AddBookmark, Rename, Copy, Cut, Paste, PasteInto, Trash, CopyOther, MoveOther, NewFolder, Reload, SelectAll, Col(usize), BmRename, BmUp, BmDown, BmRemove, TrRestore, TrDelete, TrEmpty, Nop }
+enum Act { Convert(usize), Pic(usize), Open, View, NewTab, AddBookmark, Rename, Copy, Cut, Paste, PasteInto, Trash, CopyOther, MoveOther, NewFolder, Reload, SelectAll, Col(usize), BmRename, BmUp, BmDown, BmRemove, TrRestore, TrDelete, TrEmpty, Nop }
 
 pub(crate) struct Drag { pub paths: Vec<PathBuf> }
 
@@ -102,6 +102,9 @@ pub struct App {
     side_h: f32,
     bm_drag: Option<usize>,
     pub(crate) xfers: Vec<crate::xfer::Transfer>,
+    /// Conversions and picture jobs running on worker threads, and the converters found on this machine.
+    pub(crate) jobs: Vec<crate::convert_jobs::Job>,
+    pub(crate) tools: fm8_convert::Tools,
     /// Filter bar above the list (Ctrl+F / magnifier): fuzzy name filter.
     pub search_open: bool,
     /// Trash view (a virtual place) while open in the focused pane.
@@ -164,7 +167,7 @@ impl App {
         let mut a = App {
             tabs: vec![], active: 0, other: None, side: 0, layout: Layout::Single, next_uid: 1, places: vec![], bookmarks, path_edit: None, ctx: None,
             status: String::new(), history: History::default(), memory, prefs, cfg_dir, bm_file, real, quit: false, open_external: vec![], find: String::new(), find_at: 0.0,
-            cols, cols_dirty: false, owners: RefCell::new(HashMap::new()), thumbs: Thumbs::new(), xfers: vec![], search_open: false, viewer: None, split_viewer: None, trash: None, trash_dlg: None, trash_roots: vec![(fm8_core::trashbin::home_trash(), None)], trash_place: false, icons: crate::iconset::IconSet::off(), preview: PreviewPane::new(), clip: None, drag: None, drops: vec![],
+            cols, cols_dirty: false, owners: RefCell::new(HashMap::new()), thumbs: Thumbs::new(), xfers: vec![], jobs: vec![], tools: fm8_convert::Tools::detect(), search_open: false, viewer: None, split_viewer: None, trash: None, trash_dlg: None, trash_roots: vec![(fm8_core::trashbin::home_trash(), None)], trash_place: false, icons: crate::iconset::IconSet::off(), preview: PreviewPane::new(), clip: None, drag: None, drops: vec![],
             rename: None, pending_open: false, settings: None, confirm: None, theme_request: None, bm_rename: None, bm_press: None, side_off: 0.0, side_h: 0.0, bm_drag: None,
         };
         if real { a.trash_roots = fm8_core::trashbin::roots(); a.trash_place = true; }
@@ -448,7 +451,34 @@ impl App {
 
     pub fn thumbs_busy(&self) -> bool { self.thumbs.busy() }
 
-    pub fn transfers_active(&self) -> bool { !self.xfers.is_empty() }
+    pub fn transfers_active(&self) -> bool { !self.xfers.is_empty() || !self.jobs.is_empty() }
+
+    pub fn viewer_open(&self) -> bool { self.viewer.is_some() }
+
+    /// Test hook: open the wheel for `path` at `pos`, as a right click would.
+    pub fn open_wheel_for_test(&mut self, path: PathBuf, pos: Vec2) { let d = path.is_dir(); self.ctx = Some((pos, Ctx::Entry(path, d))); }
+
+    /// Test hook: pretend these converters are (not) installed.
+    pub fn set_tools_for_test(&mut self, t: fm8_convert::Tools) { self.tools = t; }
+
+    fn poll_jobs(&mut self) -> bool {
+        let mut fin = vec![];
+        for (i, j) in self.jobs.iter().enumerate() { if let Some(d) = j.poll() { fin.push((i, d)); } }
+        let any = !fin.is_empty();
+        for (i, d) in fin.into_iter().rev() {
+            let j = self.jobs.remove(i);
+            self.status = crate::convert_jobs::summary(&j, &d);
+        }
+        if any { self.reload_all(); }
+        any
+    }
+
+    fn start_job(&mut self, work: crate::convert_jobs::Work, paths: Vec<PathBuf>) {
+        if paths.is_empty() { return; }
+        let j = crate::convert_jobs::Job::start(paths, work, self.tools.clone());
+        self.status = format!("Working: {} file(s) {}...", j.n, j.what);
+        self.jobs.push(j);
+    }
 
     fn poll_xfers(&mut self) -> bool {
         let mut fin = vec![];
@@ -534,6 +564,7 @@ impl App {
         for (i, t) in self.tabs.iter_mut().enumerate() { ch |= tick_tab(t, i == active); }
         if let Some(o) = self.other.as_mut() { let a = o.active; for (i, t) in o.tabs.iter_mut().enumerate() { ch |= tick_tab(t, i == a); } }
         ch |= self.poll_xfers();
+        ch |= self.poll_jobs();
         ch |= self.thumbs.poll();
         ch |= self.icons.poll();
         ch |= self.preview.poll();
@@ -924,8 +955,77 @@ impl App {
         }
     }
 
+    fn sel_or(&self, path: &Option<PathBuf>) -> Vec<PathBuf> {
+        let sel = self.tabs[self.active].model.selection();
+        if sel.is_empty() { path.iter().cloned().collect() } else { sel }
+    }
+
+    /// The pie for a file or folder, or for empty space: items by inner ring first, each with what it does; an item with
+    /// choices (Convert, Pictures) carries one `Act` per choice.
+    fn wheel_items(&self, c: &Ctx) -> (Vec<(PieItem, Act, Vec<Act>)>, String) {
+        let one = |name: &str, act: Act| (PieItem::new(name), act, vec![]);
+        let off = |name: &str, act: Act| (PieItem::new(name).disabled(), act, vec![]);
+        let paste_ok = self.clip.is_some();
+        let mut v = vec![];
+        let hub = match c {
+            Ctx::Entry(path, is_dir) => {
+                let sel = self.tabs[self.active].model.selection();
+                let sel = if sel.is_empty() { vec![path.clone()] } else { sel };
+                v.push(one("Open", Act::Open));
+                v.push(one("Copy", Act::Copy));
+                v.push(one("Cut", Act::Cut));
+                v.push(if *is_dir { if paste_ok { one("Paste into", Act::PasteInto) } else { off("Paste into", Act::PasteInto) } } else { off("Paste", Act::Nop) });
+                v.push(one("Rename", Act::Rename));
+                v.push(one("Trash", Act::Trash));
+                let opts = fm8_convert::options(&sel, &self.tools);
+                if !opts.is_empty() {
+                    let mut it = PieItem::new("Convert");
+                    it.kids = opts.iter().map(|o| (o.target.label.to_string(), true)).collect();
+                    v.push((it, Act::Nop, (0..opts.len()).map(Act::Convert).collect()));
+                }
+                let acts = fm8_convert::actions(&sel, &self.tools);
+                if !acts.is_empty() {
+                    let mut it = PieItem::new("Picture");
+                    it.kids = acts.iter().map(|a| (a.label().to_string(), true)).collect();
+                    v.push((it, Act::Nop, (0..acts.len()).map(Act::Pic).collect()));
+                }
+                v.push(if *is_dir { off("View", Act::View) } else { one("View", Act::View) });
+                if *is_dir {
+                    v.push(one("New tab", Act::NewTab));
+                    v.push(one("Bookmark", Act::AddBookmark));
+                }
+                if self.layout == Layout::Dual {
+                    v.push(one("To other pane", Act::CopyOther));
+                    v.push(one("Move to other", Act::MoveOther));
+                }
+                if sel.len() > 1 { format!("{} items", sel.len()) } else if *is_dir { "folder".into() } else { "file".into() }
+            }
+            _ => {
+                v.push(one("New folder", Act::NewFolder));
+                v.push(if paste_ok { one("Paste", Act::Paste) } else { off("Paste", Act::Paste) });
+                v.push(one("Reload", Act::Reload));
+                v.push(one("Select all", Act::SelectAll));
+                "here".into()
+            }
+        };
+        (v, hub)
+    }
+
     fn context_menu(&mut self, ui: &mut Ui) {
         let Some((pos, c)) = self.ctx.take() else { return };
+        if matches!(c, Ctx::Entry(..) | Ctx::Empty) {
+            let (items, hub) = self.wheel_items(&c);
+            let pie: Vec<PieItem> = items.iter().map(|(p, _, _)| p.clone()).collect();
+            match ui.pie(Id::new("ctx"), pos, &pie, &hub) {
+                PieResp::Open => self.ctx = Some((pos, c)),
+                PieResp::Dismiss => {}
+                PieResp::Chosen(i, sub) => {
+                    let act = match sub { Some(j) => items[i].2[j], None => items[i].1 };
+                    self.do_act(ui, act, c);
+                }
+            }
+            return;
+        }
         let other = self.layout == Layout::Dual;
         let mut items: Vec<(MenuItem, Act)> = vec![];
         let paste_ok = self.clip.is_some();
@@ -976,10 +1076,24 @@ impl App {
         match ui.menu(Id::new("ctx"), pos, &mi) {
             MenuResp::Open => self.ctx = Some((pos, c)),
             MenuResp::Dismiss => {}
-            MenuResp::Chosen(i) => {
+            MenuResp::Chosen(i) => self.do_act(ui, items[i].1, c),
+        }
+    }
+
+    fn do_act(&mut self, ui: &mut Ui, act: Act, c: Ctx) {
+        {
+            {
                 let dir = self.tabs[self.active].model.dir.clone();
                 let path = match &c { Ctx::Entry(p, _) => Some(p.clone()), Ctx::Bookmark(b) => self.bookmarks.get(*b).map(|b| b.path.clone()), _ => None };
-                match items[i].1 {
+                match act {
+                    Act::Convert(j) => {
+                        let sel = self.sel_or(&path);
+                        if let Some(o) = fm8_convert::options(&sel, &self.tools).get(j) { self.start_job(crate::convert_jobs::Work::Convert(o.target), sel); }
+                    }
+                    Act::Pic(j) => {
+                        let sel = self.sel_or(&path);
+                        if let Some(a) = fm8_convert::actions(&sel, &self.tools).get(j) { self.start_job(crate::convert_jobs::Work::Action(*a), sel); }
+                    }
                     Act::Open => if let Some(p) = path { let d = p.is_dir(); self.open_path(p, d, false); },
                     Act::View => if let Some(p) = path { self.open_viewer_at(p); },
                     Act::NewTab => if let Some(p) = path { self.new_tab(p); },

@@ -77,6 +77,7 @@ impl Framebuffer {
                     self.text(*x, *y, t, *size, *color, *bold, scale, clip)
                 }
                 Cmd::Line { a, b, width, color } => self.line(*a, *b, *width, *color, scale, clip),
+                Cmd::Sector { c, r0, r1, a0, a1, color, border } => self.sector(*c, *r0, *r1, *a0, *a1, *color, *border, scale, clip),
                 Cmd::Image { r, img, smooth } => self.image(*r, img, *smooth, scale, clip),
             }
         }
@@ -128,6 +129,38 @@ impl Framebuffer {
                 let t = ((qx * dx + qy * dy) / l2).clamp(0.0, 1.0);
                 let d = (qx - t * dx).hypot(qy - t * dy) - hw;
                 self.blend(px, py, color, (0.5 - d).clamp(0.0, 1.0));
+            }
+        }
+    }
+
+    /// Per-pixel coverage from the signed distance to the nearest edge (radial or angular), so the rim is smooth.
+    #[allow(clippy::too_many_arguments)]
+    fn sector(&mut self, c: (f32, f32), r0: f32, r1: f32, a0: f32, a1: f32, color: Color, border: Option<(f32, Color)>, s: f32, clip: Clip) {
+        use std::f32::consts::TAU;
+        let (cx, cy, r0, r1) = (c.0 * s, c.1 * s, r0 * s, r1 * s);
+        let span = (a1 - a0).clamp(0.0, TAU);
+        let full = span >= TAU - 1e-3;
+        let x0 = ((cx - r1 - 1.0).floor() as i32).max(clip.x0);
+        let y0 = ((cy - r1 - 1.0).floor() as i32).max(clip.y0);
+        let x1 = ((cx + r1 + 1.0).ceil() as i32).min(clip.x1);
+        let y1 = ((cy + r1 + 1.0).ceil() as i32).min(clip.y1);
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let (dx, dy) = (px as f32 + 0.5 - cx, py as f32 + 0.5 - cy);
+                let r = dx.hypot(dy);
+                if r > r1 + 1.0 || r < r0 - 1.0 { continue; }
+                let mut d = (r - r0).min(r1 - r);
+                if !full {
+                    let a = dx.atan2(-dy).rem_euclid(TAU);
+                    let off = (a - a0).rem_euclid(TAU);
+                    let ang = if off <= span { off.min(span - off) * r } else { -(off - span).min(TAU - off) * r };
+                    d = d.min(ang);
+                }
+                let cov = (0.5 + d).clamp(0.0, 1.0);
+                self.blend(px, py, color, cov);
+                if let Some((w, bc)) = border {
+                    self.blend(px, py, bc, cov * (w * s + 0.5 - d).clamp(0.0, 1.0));
+                }
             }
         }
     }
