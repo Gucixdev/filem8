@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# filem8: build (release, low priority) and open the window. Arguments go to filem8 (e.g. `run --get-icons`).
+# filem8: build (release, low priority) and open the window: fm8-lz (lazyUI, pie menus). FM8_OLD=1 runs the old fm8-ui one. Arguments go to filem8 (e.g. `run --get-icons`).
 # Light build by default (window, images, 3D, SVG icons via resvg). FM8_FULL=1 adds audio, AVIF/WebP, extras.
 # Other knobs: FM8_BACKEND=vulkan|gl|soft  FM8_SCALE=1.5
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
+if [ "${FM8_OLD:-0}" != 1 ]; then
+  nice -n 19 cargo build --release -p fm8-lz
+  exec ./target/release/fm8-lz "$@"
+fi
 if [ "${FM8_FULL:-0}" = 1 ]; then
   nice -n 19 cargo build --release -p filem8 --features full
 else

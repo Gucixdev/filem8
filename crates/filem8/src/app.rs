@@ -97,6 +97,9 @@ pub struct App {
     pub theme_request: Option<Theme>,
     pub(crate) bm_rename: Option<(usize, String)>,
     bm_press: Option<(usize, Vec2)>,
+    /// sidebar scroll offset and the height of its content as of the last frame
+    side_off: f32,
+    side_h: f32,
     bm_drag: Option<usize>,
     pub(crate) xfers: Vec<crate::xfer::Transfer>,
     /// Filter bar above the list (Ctrl+F / magnifier): fuzzy name filter.
@@ -162,7 +165,7 @@ impl App {
             tabs: vec![], active: 0, other: None, side: 0, layout: Layout::Single, next_uid: 1, places: vec![], bookmarks, path_edit: None, ctx: None,
             status: String::new(), history: History::default(), memory, prefs, cfg_dir, bm_file, real, quit: false, open_external: vec![], find: String::new(), find_at: 0.0,
             cols, cols_dirty: false, owners: RefCell::new(HashMap::new()), thumbs: Thumbs::new(), xfers: vec![], search_open: false, viewer: None, split_viewer: None, trash: None, trash_dlg: None, trash_roots: vec![(fm8_core::trashbin::home_trash(), None)], trash_place: false, icons: crate::iconset::IconSet::off(), preview: PreviewPane::new(), clip: None, drag: None, drops: vec![],
-            rename: None, pending_open: false, settings: None, confirm: None, theme_request: None, bm_rename: None, bm_press: None, bm_drag: None,
+            rename: None, pending_open: false, settings: None, confirm: None, theme_request: None, bm_rename: None, bm_press: None, side_off: 0.0, side_h: 0.0, bm_drag: None,
         };
         if real { a.trash_roots = fm8_core::trashbin::roots(); a.trash_place = true; }
         if real { let th = a.prefs.get("icon_theme"); let dark = a.prefs.get("theme") != "light"; a.icons.configure(fm8_core::icontheme::default_search_dirs(), &th, dark); }
@@ -739,7 +742,15 @@ impl App {
         let cur = if self.trash.is_some() { crate::trash_ui::sentinel() } else { self.tabs[self.active].model.dir.clone() };
         let dragging = self.drag.is_some();
         if dragging { self.drops.push((r, PathBuf::new())); }
-        let mut y = r.y + 8.0;
+        let max_off = (self.side_h - r.h).max(0.0);
+        if ui.hovered(r) && ui.frame.wheel != 0.0 {
+            self.side_off += ui.frame.wheel * 48.0;
+            ui.frame.wheel = 0.0;
+        }
+        let off = self.side_off.clamp(0.0, max_off);
+        self.side_off = off;
+        let mut y = r.y + 8.0 - off;
+        ui.push_clip(r);
         let mut go: Option<(PathBuf, bool)> = None;
         let mut bm_rects: Vec<(usize, Rect)> = vec![];
         let mut ctx: Option<Ctx> = None;
@@ -755,8 +766,9 @@ impl App {
                 Place::Item { label, path, icon, sub, bm } => {
                     let h = if sub.is_empty() { 32.0 } else { 44.0 };
                     let ir = rect(r.x + 8.0, y, r.w - 16.0, h);
+                    if ir.bottom() < r.y || ir.y > r.bottom() { y += h + 2.0; continue; }
                     let id = Id::new("place").with(n as u64);
-                    let hov = ui.hovered(ir);
+                    let hov = ui.hovered(ir) && r.contains(ui.mouse);
                     let active = *path == cur;
                     if active { ui.draw().rounded(ir, t.selection_bg, t.radius); } else if hov { ui.draw().rounded(ir, t.hover(), t.radius); }
                     let fg = if active { t.selection_fg } else { t.fg };
@@ -788,6 +800,8 @@ impl App {
                 }
             }
         }
+        ui.pop_clip();
+        self.side_h = y + off - r.y + 8.0;
         // bookmark reorder by dragging
         if let Some((b, p0)) = self.bm_press {
             if ui.mouse_down[0] {

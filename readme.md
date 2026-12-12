@@ -4,7 +4,8 @@ A small, fast GUI file manager in Rust with its **own widget toolkit** (no GTK/Q
 Goal: Thunar's minimalism with Dolphin-class features and better UX: tabs, split panes, bookmarks,
 previews for images/audio/3D/game assets, keyboard first.
 
-    ./run              # builds release (nice -n 19) and opens the window
+    ./run              # builds release (nice -n 19) and opens the window (fm8-lz, with the pie menus)
+    FM8_OLD=1 ./run    # the older fm8-ui window (FM8_FULL and --get-icons below are for this one)
     FM8_FULL=1 ./run   # also audio playback, AVIF/WebP/progressive JPEG via extra crates
     ./run --get-icons  # asks, then downloads the Papirus icon theme (GPL-3) to ~/.local/share/icons
 

@@ -78,3 +78,25 @@ fn hi_dpi_renders() {
     assert_ne!(fb.pixel(1200, 300), ui.theme.bg_alt);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A window too short for the whole sidebar: the wheel over it moves the rows, and not past the ends.
+#[test]
+fn the_wheel_scrolls_a_sidebar_taller_than_the_window() {
+    let d = tmp("sidescroll");
+    let mut app = App::new(d.clone(), false);
+    settle(&mut app);
+    let mut ui = Ui::new(Theme::dark());
+    let side = |f: &soft::Framebuffer| -> Vec<u8> { let mut o = vec![]; for y in 0..f.h { for x in 0..200 { let c = f.pixel(x, y); o.extend([c.r, c.g, c.b]); } } o };
+    let shot = |app: &mut App, ui: &mut Ui, t: f64, ev: &[Event]| { let fb = render_frame(ui, 1000, 120, 1.0, t, ev, |ui| app.build(ui)); side(&fb) };
+    let top = shot(&mut app, &mut ui, 0.0, &[]);
+    let moved = shot(&mut app, &mut ui, 0.1, &[Event::MouseMove(v2(100.0, 70.0)), Event::Wheel(3.0)]);
+    let mut last = moved.clone();
+    for i in 0..30 { last = shot(&mut app, &mut ui, 0.2 + i as f64 * 0.1, &[Event::Wheel(3.0)]); }
+    assert_ne!(top, moved, "the rows did not move");
+    let end = shot(&mut app, &mut ui, 9.0, &[Event::Wheel(3.0)]);
+    assert_eq!(last, end, "scrolling stops at the end of the list");
+    let mut back = end;
+    for i in 0..60 { back = shot(&mut app, &mut ui, 10.0 + i as f64 * 0.1, &[Event::Wheel(-3.0)]); }
+    assert_eq!(top, back, "scrolling back up returns to the top");
+    let _ = std::fs::remove_dir_all(&d);
+}
