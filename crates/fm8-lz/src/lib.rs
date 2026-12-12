@@ -50,6 +50,34 @@ pub struct App {
     pv_path: Option<PathBuf>,
     /// the copy or move running on its own thread
     job: Option<Paste>,
+    /// what the sectors of the open context wheel do, and the paths it was opened for
+    acts: Vec<Act>,
+    ctx_paths: Vec<PathBuf>,
+    /// the programs conversions can use, looked for once
+    tools: fm8_convert::Tools,
+    /// the conversion running on its own thread
+    conv: Option<Conv>,
+}
+
+/// What a sector of the context wheel does.
+#[derive(Clone)]
+enum Act {
+    Open,
+    /// what the key of that name does: an `app` event
+    Key(&'static str),
+    Convert(Vec<&'static fm8_convert::Format>),
+    /// converting is possible, but only with programs that are not installed
+    Missing(Vec<fm8_convert::Tool>),
+}
+
+/// One running conversion: an answer per source file arrives on `rx`.
+struct Conv {
+    rx: std::sync::mpsc::Receiver<Result<PathBuf, String>>,
+    name: String,
+    to: &'static str,
+    total: usize,
+    done: usize,
+    failed: Vec<String>,
 }
 
 /// One running paste: the transfer, what it carries, and where it came from (a cut that fails goes back on the clipboard).
@@ -85,7 +113,7 @@ pub fn row(e: &Entry) -> String {
     format!("{mark}{}\t{size}", e.name)
 }
 
-const SPEC: &str = "col\n  pathbar id=bar bind=path dirs=1 size=1\n  buttonbar id=tabs items=@tabnames active=tab size=@tabh:0\n  row\n    list id=places size=@sw:0\n    pages bind=mode\n      list id=files multi=1\n      grid id=grid count=@count tile=16x8 prefix=t bind=cur\n    col size=@pw:0\n      pages bind=pvmode\n        list id=pv\n        image bind=pvimg\n  row size=@xh:0\n    text bind=xtext size=44\n    progressbar bind=xfrac max=1\n  text id=status bind=status size=1\n  floatwin id=props bind=props title=Properties from=info w=44 h=10\n  dialog id=purge bind=purge title=\"Delete for good\" from=purgetext buttons=\"Delete,Cancel\" default=1\n  dialog id=ask bind=ask title=\"Move to trash\" from=asktext buttons=\"Trash,Cancel\" default=1\n  dialog id=prompt bind=prompt title=Name from=ptext field=pname buttons=\"OK,Cancel\"\n";
+const SPEC: &str = "col\n  pathbar id=bar bind=path dirs=1 size=1\n  buttonbar id=tabs items=@tabnames active=tab size=@tabh:0\n  row\n    list id=places size=@sw:0\n    pages bind=mode\n      list id=files multi=1\n      grid id=grid count=@count tile=16x8 prefix=t bind=cur\n    col size=@pw:0\n      pages bind=pvmode\n        list id=pv\n        image bind=pvimg\n  row size=@xh:0\n    text bind=xtext size=44\n    progressbar bind=xfrac max=1\n  text id=status bind=status size=1\n  floatwin id=props bind=props title=Properties from=info w=44 h=10\n  dialog id=purge bind=purge title=\"Delete for good\" from=purgetext buttons=\"Delete,Cancel\" default=1\n  dialog id=ask bind=ask title=\"Move to trash\" from=asktext buttons=\"Trash,Cancel\" default=1\n  dialog id=prompt bind=prompt title=Name from=ptext field=pname buttons=\"OK,Cancel\"\n  pie id=ctx bind=ctx from=ctxitems hub=filem8\n  pie id=sp bind=sp from=spitems hub=settings\n";
 
 /// What a row of the places sidebar does.
 #[derive(Clone, Debug, PartialEq)]
@@ -122,6 +150,7 @@ pub fn ui() -> Ui {
     ui.hotkey("ctrl-tab", "nexttab");
     ui.hotkey("ctrl-shift-tab", "prevtab");
     ui.hotkey("ctrl-,", "settings");
+    ui.hotkey("shift-f10", "context");
     ui.hotkey("ctrl-r", "restore");
     ui.hotkey("f2", "rename");
     ui.hotkey("ctrl-n", "newdir");
@@ -132,16 +161,18 @@ pub fn ui() -> Ui {
 struct Setting {
     key: &'static str,
     label: &'static str,
+    /// the name on its sector of the settings wheel
+    short: &'static str,
     /// empty: an on/off switch
     choices: &'static [&'static str],
 }
 
 /// The preferences this window offers; the names and values are those of `filem8`'s settings file.
 const SETTINGS: &[Setting] = &[
-    Setting { key: "show_hidden", label: "Show hidden files", choices: &[] },
-    Setting { key: "sort", label: "Sort by", choices: &["name", "size", "modified", "type", "perms", "owner", "items"] },
-    Setting { key: "sort_ascending", label: "Ascending order", choices: &[] },
-    Setting { key: "confirm_trash", label: "Confirm before moving to trash", choices: &[] },
+    Setting { key: "show_hidden", label: "Show hidden files", short: "Hidden", choices: &[] },
+    Setting { key: "sort", label: "Sort by", short: "Sort by", choices: &["name", "size", "modified", "type", "perms", "owner", "items"] },
+    Setting { key: "sort_ascending", label: "Ascending order", short: "Ascending", choices: &[] },
+    Setting { key: "confirm_trash", label: "Confirm before moving to trash", short: "Ask trash", choices: &[] },
 ];
 
 /// The text of the properties window for one entry.
@@ -158,7 +189,7 @@ impl App {
 
     /// Like `open`, with the preferences kept in `prefs_file` (the file `filem8` itself uses by default).
     pub fn open_with(dir: &Path, prefs_file: PathBuf, bookmarks_file: PathBuf) -> App {
-        let mut a = App { dir: PathBuf::new(), entries: Vec::new(), error: None, thumbs: thumbs::Thumbs::default(), gen: 0, asked: HashSet::new(), shown: 0, history: fileops::History::default(), pending: None, prompt: None, clip: None, job: None, tabs: Vec::new(), tab: 0, places: Vec::new(), bookmarks: places::load_bookmarks(&bookmarks_file), bookmarks_file, trash: None, settings: false, prefs: Prefs::load(&prefs_file), prefs_file, previewer: preview::Previewer::default(), pv_seq: 0, pv_path: None };
+        let mut a = App { dir: PathBuf::new(), entries: Vec::new(), error: None, thumbs: thumbs::Thumbs::default(), gen: 0, asked: HashSet::new(), shown: 0, history: fileops::History::default(), pending: None, prompt: None, clip: None, job: None, tabs: Vec::new(), tab: 0, places: Vec::new(), bookmarks: places::load_bookmarks(&bookmarks_file), bookmarks_file, trash: None, settings: false, prefs: Prefs::load(&prefs_file), prefs_file, previewer: preview::Previewer::default(), pv_seq: 0, pv_path: None, acts: Vec::new(), ctx_paths: Vec::new(), tools: fm8_convert::Tools::detect(), conv: None };
         a.go(dir);
         a.tabs = vec![Tab { dir: a.dir.clone(), at: 0 }];
         a
@@ -395,8 +426,9 @@ impl App {
         }
     }
 
-    /// The settings view (ctrl-, in and out): one row per preference, Enter changes the one under the cursor, the change
-    /// is applied to the folder at once and written to the preferences file.
+    /// The settings view (ctrl-, in and out): the list shows each preference with its value and a wheel over it changes
+    /// them, one sector per preference with its choices on the ring outside. A change is applied to the folder at once
+    /// and written to the preferences file; esc closes the wheel and leaves the view.
     fn show_settings(&mut self, ui: &mut Ui, msg: &str) {
         let rows = SETTINGS.iter().map(|f| format!("{}\t{}", f.label, self.prefs.get(f.key))).collect();
         let at = ui.list_selected("files").unwrap_or(0);
@@ -405,21 +437,39 @@ impl App {
         ui.set("mode", 0.0);
         ui.set_text("path", "settings");
         ui.set_text("status", msg);
+        let wheel: Vec<String> = SETTINGS
+            .iter()
+            .map(|f| {
+                let now = self.prefs.get(f.key);
+                let choices: Vec<&str> = if f.choices.is_empty() { vec!["on", "off"] } else { f.choices.to_vec() };
+                let current = if f.choices.is_empty() { if now == "true" { "on" } else { "off" } } else { now.as_str() };
+                let kids: Vec<String> = choices.iter().map(|c| if *c == current { format!("* {c}") } else { (*c).to_string() }).collect();
+                format!("{}>{}", f.short, kids.join("|"))
+            })
+            .collect();
+        ui.set_text("spitems", &wheel.join(","));
+        ui.set("sp.x", -1.0);
+        ui.set("sp.y", -1.0);
+        ui.set("sp", 1.0);
         self.settings = true;
     }
 
     fn handle_settings(&mut self, ui: &mut Ui, e: &UiEvent) {
         match (e.id.as_str(), e.kind.as_str()) {
-            ("app", "settings") => {
+            ("app", "settings") | ("sp", "cancel") => {
                 self.settings = false;
+                ui.set("sp", 0.0);
                 self.refresh(ui, "back in the folder");
             }
-            ("files", "activate") => {
+            ("sp", "activate") => {
                 let Some(f) = usize::try_from(e.index).ok().and_then(|i| SETTINGS.get(i)) else { return };
-                let now = self.prefs.get(f.key);
+                let pick = e.number as usize;
                 let next = match f.choices {
-                    [] => if now == "true" { "false" } else { "true" }.to_string(),
-                    list => list[(list.iter().position(|c| *c == now).unwrap_or(0) + 1) % list.len()].to_string(),
+                    [] => if pick == 0 { "true" } else { "false" }.to_string(),
+                    list => match list.get(pick) {
+                        Some(c) => (*c).to_string(),
+                        None => return,
+                    },
                 };
                 self.prefs.set(f.key, &next);
                 let saved = self.prefs.save(&self.prefs_file);
@@ -452,6 +502,139 @@ impl App {
         ui.set_text("path", "trash");
         ui.set_text("status", &format!("{msg}; {} items in the trash (ctrl-r restores, delete removes, alt-t leaves)", items.len()));
         self.trash = Some(items);
+    }
+
+    /// The wheel of the right click (shift-f10 from the keyboard): what can be done with the selection, the most used on
+    /// the inner ring. `at` is the pointer; None puts the wheel in the middle.
+    fn open_context(&mut self, ui: &mut Ui, at: Option<(i64, i64)>) {
+        let sel = self.targets(ui);
+        let paste = if self.clip.is_some() && self.job.is_none() { "Paste" } else { "~Paste" };
+        let mut acts: Vec<(String, Act)> = Vec::new();
+        if let Some((paths, _)) = &sel {
+            acts.push(("Open".into(), Act::Open));
+            acts.push(("Copy".into(), Act::Key("copy")));
+            acts.push(("Cut".into(), Act::Key("cut")));
+            acts.push((paste.into(), Act::Key("paste")));
+            acts.push(("Rename".into(), Act::Key("rename")));
+            acts.push(("Trash".into(), Act::Key("trash")));
+            acts.push(("Properties".into(), Act::Key("info")));
+            let options = fm8_convert::options(paths, &self.tools);
+            if !options.is_empty() {
+                let to: Vec<&'static fm8_convert::Format> = options.iter().map(|c| c.target).collect();
+                let names: Vec<&str> = to.iter().map(|f| f.ext).collect();
+                acts.push((format!("Convert>{}", names.join("|")), Act::Convert(to)));
+            } else {
+                let missing = fm8_convert::locked(paths, &self.tools);
+                if !missing.is_empty() {
+                    acts.push(("Convert".into(), Act::Missing(missing)));
+                }
+            }
+        } else {
+            // over nothing: what needs no selection (with one, ctrl-n still makes a folder and the inner ring stays at eight)
+            acts.push((paste.into(), Act::Key("paste")));
+            acts.push(("New folder".into(), Act::Key("newdir")));
+        }
+        ui.set_text("ctxitems", &acts.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>().join(","));
+        let (x, y) = at.unwrap_or((-1, -1));
+        ui.set("ctx.x", x as f64);
+        ui.set("ctx.y", y as f64);
+        self.acts = acts.into_iter().map(|(_, a)| a).collect();
+        self.ctx_paths = sel.map(|(p, _)| p).unwrap_or_default();
+        ui.set("ctx", 1.0);
+    }
+
+    /// A sector of the context wheel was picked: `top` is its index, `kid` the choice inside its sub-wheel (or -1).
+    fn run_context(&mut self, ui: &mut Ui, top: i64, kid: i64) {
+        let Some(act) = usize::try_from(top).ok().and_then(|i| self.acts.get(i)).cloned() else { return };
+        match act {
+            Act::Open => {
+                let Some(p) = self.ctx_paths.first().cloned() else { return };
+                if p.is_dir() {
+                    self.go(&p);
+                    self.show(ui);
+                } else {
+                    // detached, like the old window does: the program outlives this one
+                    let _ = std::process::Command::new("xdg-open").arg(&p).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+                    ui.set_text("status", &format!("opening {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                }
+            }
+            Act::Key(k) => self.handle_event(ui, &UiEvent::of("app", k, "")),
+            Act::Convert(to) => {
+                if let Some(&fmt) = usize::try_from(kid).ok().and_then(|j| to.get(j)) {
+                    self.start_convert(ui, fmt);
+                }
+            }
+            Act::Missing(tools) => {
+                let names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
+                ui.set_text("status", &format!("converting this needs {} (not installed)", names.join(" or ")));
+            }
+        }
+    }
+
+    /// Convert the paths the wheel was opened for to `to`, one after the other on a thread of their own; the files land
+    /// beside their sources and never replace anything.
+    fn start_convert(&mut self, ui: &mut Ui, to: &'static fm8_convert::Format) {
+        if self.conv.is_some() || self.job.is_some() {
+            ui.set_text("status", "still busy with the last job");
+            return;
+        }
+        let (srcs, tools) = (self.ctx_paths.clone(), self.tools.clone());
+        let name = match srcs.as_slice() {
+            [one] => one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            many => format!("{} items", many.len()),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let total = srcs.len();
+        std::thread::spawn(move || {
+            let set = fm8_convert::Settings::default();
+            for s in srcs {
+                let done = fm8_convert::plan(&s, to, &tools, &set).and_then(|p| fm8_convert::run(&p));
+                if tx.send(done).is_err() {
+                    break;
+                }
+            }
+        });
+        ui.clear_list_marks("files");
+        ui.set_text("status", &format!("converting {name} to {}...", to.ext));
+        self.conv = Some(Conv { rx, name, to: to.ext, total, done: 0, failed: Vec::new() });
+    }
+
+    /// Shows how far the running conversion is, or takes its result.
+    fn poll_convert(&mut self, ui: &mut Ui) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(c) = self.conv.as_mut() else { return };
+        loop {
+            match c.rx.try_recv() {
+                Ok(done) => {
+                    c.done += 1;
+                    if let Err(e) = done {
+                        c.failed.push(e);
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    if c.done < c.total {
+                        c.failed.push("the converter stopped early".into());
+                        c.done = c.total;
+                    }
+                    break;
+                }
+            }
+        }
+        if c.done < c.total {
+            let fraction = c.done as f64 / c.total as f64;
+            ui.set_text("xtext", &format!("converting {} to {}  {}/{}", c.name, c.to, c.done, c.total));
+            ui.set("xfrac", fraction);
+            ui.set("xh", 1.0);
+            return;
+        }
+        let Some(c) = self.conv.take() else { return };
+        ui.set("xh", 0.0);
+        let msg = match c.failed.first() {
+            None => format!("converted {} to {}", c.name, c.to),
+            Some(first) => format!("{} of {} failed: {first}", c.failed.len(), c.total),
+        };
+        self.refresh(ui, &msg);
     }
 
     /// Shows how far the running paste is, or takes its result. The bar appears only for a paste that outlives one poll.
@@ -531,6 +714,7 @@ impl App {
             }
             ("app", "poll") => {
                 self.poll_paste(ui);
+                self.poll_convert(ui);
                 for d in self.thumbs.finished().into_iter().filter(|d| d.gen == self.gen) {
                     if let Some(img) = Image::new(d.w, d.h, d.rgba) {
                         ui.set_image(&format!("t{}", d.index), img);
@@ -613,6 +797,9 @@ impl App {
             ("props", "close") => {
                 ui.focus(if ui.number("mode") == 0.0 { "files" } else { "grid" });
             }
+            ("files" | "grid", "context") => self.open_context(ui, Some((e.index, e.number as i64))),
+            ("app", "context") => self.open_context(ui, None),
+            ("ctx", "activate") => self.run_context(ui, e.index, e.number as i64),
             ("app", "pane") => {
                 let open = ui.number("pw") > 0.0;
                 ui.set("pw", if open { 0.0 } else { 44.0 });
@@ -742,7 +929,10 @@ mod tests {
     fn open_t(d: &Path) -> App {
         let file = d.with_extension("prefs");
         std::fs::write(&file, "confirm_trash = true\n").unwrap();
-        App::open_with(d, file, d.with_extension("bookmarks"))
+        let mut app = App::open_with(d, file, d.with_extension("bookmarks"));
+        // what is installed on this machine must not change what a test sees
+        app.tools = fm8_convert::Tools::none();
+        app
     }
 
     fn tree(name: &str) -> PathBuf {
@@ -1212,24 +1402,33 @@ mod tests {
         let file = d.with_extension("prefs");
         let mut ui = ui();
         app.show(&mut ui);
-        let mut c = lazyui::canvas::Canvas::new(100, 12, lazyui::canvas::Caps::FULL);
+        let mut c = lazyui::canvas::Canvas::new(100, 34, lazyui::canvas::Caps::FULL);
         ui.render(&mut c);
         assert!(!app.entries.iter().any(|e| e.name == ".dot"), "hidden files are off by default");
         ui.focus("files");
         ui.dispatch(&Event::Key(Key::Char(','), Mods { ctrl: true, ..Mods::default() }));
         handle_all(&mut app, &mut ui);
         ui.render(&mut c);
-        assert!(c.to_text().contains("Show hidden files") && c.to_text().contains("Sort by"), "{}", c.to_text());
+        assert_eq!(ui.number("sp"), 1.0, "the settings wheel is open");
+        assert!(c.to_text().contains("Hidden") && c.to_text().contains("Sort by"), "{}", c.to_text());
         app.handle(&mut ui, &UiEvent::of("app", "poll", ""));
+        // enter opens the choices of Hidden, enter again takes the first: on
+        key(&mut ui, Key::Enter);
         key(&mut ui, Key::Enter);
         handle_all(&mut app, &mut ui);
         assert!(std::fs::read_to_string(&file).unwrap().contains("show_hidden = true"));
+        assert_eq!(ui.number("sp"), 1.0, "the wheel comes back for the next change");
+        // down to Sort by, its choices, one step round to `size`
         key(&mut ui, Key::Down);
+        key(&mut ui, Key::Enter);
+        key(&mut ui, Key::Right);
         key(&mut ui, Key::Enter);
         handle_all(&mut app, &mut ui);
         assert!(std::fs::read_to_string(&file).unwrap().contains("sort = size"));
-        ui.dispatch(&Event::Key(Key::Char(','), Mods { ctrl: true, ..Mods::default() }));
+        // esc closes the wheel and leaves the view
+        key(&mut ui, Key::Esc);
         handle_all(&mut app, &mut ui);
+        assert_eq!(ui.number("sp"), 0.0);
         ui.render(&mut c);
         assert!(c.to_text().contains(".dot"), "{}", c.to_text());
         let again = App::open_with(&d, file.clone(), d.with_extension("bookmarks"));
@@ -1335,5 +1534,108 @@ mod tests {
         let again = App::open_with(&d, d.with_extension("prefs"), d.with_extension("bookmarks"));
         assert_eq!(again.bookmarks.len(), 1, "a new app reads the bookmark back");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Run the polls until the conversion thread has answered.
+    fn finish_conversion(app: &mut App, ui: &mut Ui) {
+        for _ in 0..500 {
+            app.handle(ui, &UiEvent::of("app", "poll", ""));
+            if app.conv.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the conversion never finished");
+    }
+
+    fn context_at(app: &mut App, ui: &mut Ui, name: &str) {
+        let mut c = lazyui::canvas::Canvas::new(100, 34, lazyui::canvas::Caps::FULL);
+        ui.render(&mut c);
+        let at = app.entries.iter().position(|e| e.name == name).unwrap();
+        ui.focus("files");
+        ui.select_list("files", at);
+        app.handle(ui, &UiEvent { id: "files".into(), kind: "context".into(), text: "10,5".into(), index: 10, number: 5.0 });
+    }
+
+    /// Pick `label` (and `kid` inside its sub-wheel) the way the wheel reports it.
+    fn pick(app: &mut App, ui: &mut Ui, label: &str, kid: &str) {
+        let items = ui.text_of("ctxitems");
+        let top = items.split(',').position(|i| i.split('>').next() == Some(label)).unwrap_or_else(|| panic!("no `{label}` in {items}"));
+        let n = items.split(',').nth(top).unwrap().split_once('>').map_or(0, |(_, k)| k.split('|').position(|c| c == kid).unwrap_or_else(|| panic!("no `{kid}` in {items}")));
+        app.handle(ui, &UiEvent { id: "ctx".into(), kind: "activate".into(), text: kid.into(), index: top as i64, number: if kid.is_empty() { -1.0 } else { n as f64 } });
+    }
+
+    #[test]
+    fn the_right_click_wheel_converts_a_file_with_own_code_beside_the_original() {
+        let d = tree("wheel");
+        std::fs::write(d.join("data.csv"), "a,b\n1,2\n").unwrap();
+        let mut app = open_t(&d);
+        let mut ui = ui();
+        app.show(&mut ui);
+        context_at(&mut app, &mut ui, "data.csv");
+        assert_eq!(ui.number("ctx"), 1.0);
+        let items = ui.text_of("ctxitems");
+        assert!(items.starts_with("Open,Copy,Cut,~Paste,Rename,Trash,Properties,Convert>") && items.contains("tsv") && !items.contains("New folder"), "{items}");
+        pick(&mut app, &mut ui, "Convert", "tsv");
+        finish_conversion(&mut app, &mut ui);
+        assert_eq!(std::fs::read_to_string(d.join("data.tsv")).unwrap(), "a\tb\n1\t2\n");
+        assert_eq!(std::fs::read_to_string(d.join("data.csv")).unwrap(), "a,b\n1,2\n", "the original is untouched");
+        assert!(ui.text_of("status").contains("converted data.csv to tsv"), "{}", ui.text_of("status"));
+        assert!(app.entries.iter().any(|e| e.name == "data.tsv"), "the folder shows the new file");
+        // a second run does not replace the first result
+        context_at(&mut app, &mut ui, "data.csv");
+        pick(&mut app, &mut ui, "Convert", "tsv");
+        finish_conversion(&mut app, &mut ui);
+        assert!(d.join("data (1).tsv").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_conversion_that_fails_says_so_and_a_missing_program_is_named() {
+        let d = tree("wheel-fail");
+        std::fs::write(d.join("bad.srt"), [0xff, 0xfe, 0x00]).unwrap();
+        let mut app = open_t(&d);
+        let mut ui = ui();
+        app.show(&mut ui);
+        context_at(&mut app, &mut ui, "bad.srt");
+        pick(&mut app, &mut ui, "Convert", "vtt");
+        finish_conversion(&mut app, &mut ui);
+        assert!(ui.text_of("status").contains("1 of 1 failed"), "{}", ui.text_of("status"));
+        assert!(!d.join("bad.vtt").exists());
+        // a text file has no route without pandoc or LibreOffice: the entry stays and says what is missing
+        context_at(&mut app, &mut ui, "notes.txt");
+        assert!(ui.text_of("ctxitems").ends_with(",Convert"), "{}", ui.text_of("ctxitems"));
+        pick(&mut app, &mut ui, "Convert", "");
+        assert!(ui.text_of("status").contains("needs") && ui.text_of("status").contains("Pandoc"), "{}", ui.text_of("status"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn wheel_sectors_do_what_the_keys_do_and_open_goes_into_a_folder() {
+        let d = tree("wheel-keys");
+        let mut app = open_t(&d);
+        let mut ui = ui();
+        app.show(&mut ui);
+        context_at(&mut app, &mut ui, "docs");
+        pick(&mut app, &mut ui, "Copy", "");
+        assert!(matches!(&app.clip, Some((p, false)) if p == &vec![d.join("docs")]), "copy puts the folder on the clipboard");
+        context_at(&mut app, &mut ui, "docs");
+        assert!(ui.text_of("ctxitems").contains(",Paste,"), "paste is on now: {}", ui.text_of("ctxitems"));
+        pick(&mut app, &mut ui, "Open", "");
+        assert_eq!(app.dir, d.join("docs"));
+        // nothing under the pointer: only what needs no selection
+        app.handle(&mut ui, &UiEvent::of("app", "context", ""));
+        assert_eq!(ui.text_of("ctxitems"), "Paste,New folder");
+        assert_eq!((ui.number("ctx.x"), ui.number("ctx.y")), (-1.0, -1.0), "from the keyboard it opens in the middle");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn shift_f10_asks_for_the_wheel() {
+        let mut ui = ui();
+        let mut c = lazyui::canvas::Canvas::new(100, 34, lazyui::canvas::Caps::FULL);
+        ui.render(&mut c);
+        ui.dispatch(&Event::Key(Key::F(10), Mods { shift: true, ..Mods::default() }));
+        assert!(ui.take_events().iter().any(|e| e.id == "app" && e.kind == "context"));
     }
 }
