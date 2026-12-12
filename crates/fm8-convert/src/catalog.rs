@@ -21,10 +21,11 @@ formats! {
     "pdf" "PDF" Doc, "docx" "DOCX" Doc, "doc" "DOC" Doc, "odt" "ODT" Doc, "rtf" "RTF" Doc, "txt" "TXT" Doc,
     "md" "Markdown" Doc, "html" "HTML" Doc,
     "xlsx" "XLSX" Sheet, "xls" "XLS" Sheet, "ods" "ODS" Sheet, "csv" "CSV" Data, "tsv" "TSV" Data,
+    "json" "JSON" Data, "jsonl" "JSON Lines" Data, "vcf" "vCard" Data,
     "pptx" "PPTX" Slide, "ppt" "PPT" Slide, "odp" "ODP" Slide,
     "zip" "ZIP" Archive, "7z" "7Z" Archive, "tar" "TAR" Archive, "tar.gz" "TAR.GZ" Archive,
     "epub" "EPUB" Book, "mobi" "MOBI" Book, "azw3" "AZW3" Book, "fb2" "FB2" Book,
-    "srt" "SRT" Subs, "vtt" "VTT" Subs, "ass" "ASS" Subs,
+    "srt" "SRT" Subs, "vtt" "VTT" Subs, "ass" "ASS" Subs, "lrc" "LRC" Subs,
 }
 
 const IMAGE_IN: &[&str] = &[
@@ -42,7 +43,7 @@ const SHEET_IN: &[&str] = &["xlsx", "xlsm", "xls", "ods"];
 const SLIDE_IN: &[&str] = &["ppt", "pptx", "pptm", "ppsx", "odp"];
 pub(crate) const TAR_FAMILY: &[&str] = &["tar", "tar.gz", "tgz", "tar.xz", "txz", "tar.bz2", "tbz2"];
 const ARCHIVE_IN: &[&str] = &["zip", "7z", "rar", "iso", "tar", "tar.gz", "tgz", "tar.xz", "txz", "tar.bz2", "tbz2"];
-const SUBS_IN: &[&str] = &["srt", "vtt", "ass", "ssa"];
+const SUBS_IN: &[&str] = &["srt", "vtt", "ass", "ssa", "lrc"];
 const BOOK_IN: &[&str] = &["epub", "mobi", "azw3", "fb2"];
 
 // What pandoc reads and writes among our formats, and what LibreOffice does.
@@ -59,7 +60,7 @@ fn kind_of(ext: &str) -> Option<Kind> {
         (SHEET_IN, Kind::Sheet), (SLIDE_IN, Kind::Slide), (ARCHIVE_IN, Kind::Archive),
         (SUBS_IN, Kind::Subs), (BOOK_IN, Kind::Book),
     ];
-    if ext == "csv" || ext == "tsv" { return Some(Kind::Data); }
+    if super::data::EXTS.contains(&ext) { return Some(Kind::Data); }
     lists.iter().find(|(l, _)| l.contains(&ext)).map(|(_, k)| *k)
 }
 
@@ -78,7 +79,8 @@ fn candidates(from: Kind, s: &str, target: &Format) -> Vec<Backend> {
         (Kind::Audio, Kind::Audio) | (Kind::Video, Kind::Audio) | (Kind::Video, Kind::Video) => {
             c.push(Backend::Tool(Tool::Ffmpeg))
         }
-        (Kind::Data, Kind::Data) | (Kind::Subs, Kind::Subs) => c.push(Backend::Own),
+        (Kind::Data, Kind::Data) if super::data::can(s, t) => c.push(Backend::Own),
+        (Kind::Subs, Kind::Subs) => c.push(Backend::Own),
         (Kind::Archive, Kind::Archive) => {
             let tar = |e: &str| TAR_FAMILY.contains(&e);
             c.push(Backend::Tool(if tar(s) && tar(t) { Tool::Tar } else { Tool::SevenZip }));
@@ -92,7 +94,10 @@ fn candidates(from: Kind, s: &str, target: &Format) -> Vec<Backend> {
             if pandoc { c.push(Backend::Tool(Tool::Pandoc)); }
             if office && !binary { c.push(Backend::Tool(Tool::Office)); }
         }
-        (Kind::Sheet, Kind::Sheet) | (Kind::Slide, Kind::Slide) | (Kind::Data, Kind::Sheet) => {
+        (Kind::Sheet, Kind::Sheet) | (Kind::Slide, Kind::Slide) => {
+            c.push(Backend::Tool(Tool::Office))
+        }
+        (Kind::Data, Kind::Sheet) if s == "csv" => {
             c.push(Backend::Tool(Tool::Office))
         }
         (Kind::Sheet, Kind::Doc) | (Kind::Slide, Kind::Doc) if t == "pdf" => c.push(Backend::Tool(Tool::Office)),

@@ -5,8 +5,10 @@
 mod actions;
 mod catalog;
 mod data;
+mod json;
 mod run;
 mod subs;
+mod vcard;
 
 pub use actions::{actions, plan_action, Action};
 pub use catalog::{format, locked, options, route, Backend, Choice, Format, Kind, FORMATS};

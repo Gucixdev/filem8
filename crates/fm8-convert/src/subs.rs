@@ -1,4 +1,4 @@
-//! Subtitles: srt, vtt and ass through one list of cues. Text is UTF-8 only (a legacy
+//! Subtitles: srt, vtt, ass and lrc (lyrics, one start time per line) through one list of cues. Text is UTF-8 only (a legacy
 //! code page is refused, not guessed). ass styling is dropped on the way out.
 pub struct Cue { pub start: u64, pub end: u64, pub text: String }
 
@@ -7,6 +7,7 @@ pub fn convert(text: &str, from: &str, to: &str) -> Result<String, String> {
     let cues = match from {
         "srt" | "vtt" => parse_timed(&text),
         "ass" | "ssa" => parse_ass(&text),
+        "lrc" => parse_lrc(&text),
         _ => return Err(format!("cannot read .{from}")),
     };
     if cues.is_empty() { return Err("no subtitles found in the file".into()); }
@@ -14,6 +15,7 @@ pub fn convert(text: &str, from: &str, to: &str) -> Result<String, String> {
         "srt" => write_srt(&cues),
         "vtt" => write_vtt(&cues),
         "ass" => write_ass(&cues),
+        "lrc" => write_lrc(&cues),
         _ => return Err(format!("cannot write .{to}")),
     })
 }
@@ -79,6 +81,49 @@ fn clean_ass(s: &str) -> String {
     out.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
 }
 
+/// `[mm:ss.xx]` tags in front of the text; `[ar:..]`-style tags and lines without a time are skipped.
+/// A line may carry several times (a repeated chorus). A line with a time and no text ends the line before it;
+/// the last line, and one with no such end, lasts 3 s or until the next line starts.
+fn parse_lrc(t: &str) -> Vec<Cue> {
+    let mut marks: Vec<(u64, String)> = Vec::new();
+    for line in t.lines() {
+        let mut rest = line.trim_start();
+        let mut times = Vec::new();
+        while let Some(tag) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
+            let (inner, after) = tag;
+            let Some((m, sec)) = inner.split_once(':') else { break };
+            let (Ok(m), true) = (m.trim().parse::<u64>(), sec.starts_with(|c: char| c.is_ascii_digit())) else { break };
+            let (sec, frac) = sec.split_once(['.', ':']).unwrap_or((sec, "0"));
+            let digits: String = frac.chars().take(3).collect();
+            let (Ok(sec), Ok(f)) = (sec.parse::<u64>(), digits.parse::<u64>()) else { break };
+            times.push((m * 60 + sec) * 1000 + f * 10u64.pow(3 - digits.len() as u32));
+            rest = after;
+        }
+        for ms in times { marks.push((ms, rest.trim().to_string())); }
+    }
+    marks.sort_by_key(|m| m.0);
+    let mut cues = Vec::new();
+    for (i, (start, text)) in marks.iter().enumerate() {
+        if text.is_empty() { continue; }
+        let end = marks.get(i + 1).map_or(start + 3000, |n| n.0);
+        cues.push(Cue { start: *start, end, text: text.clone() });
+    }
+    cues
+}
+
+/// One line per cue; where a cue ends before the next one starts, an empty line carries its end time.
+fn write_lrc(c: &[Cue]) -> String {
+    let tag = |ms: u64| format!("[{:02}:{:02}.{:02}]", ms / 60_000, ms / 1000 % 60, ms % 1000 / 10);
+    let mut s = String::new();
+    for (i, cue) in c.iter().enumerate() {
+        s.push_str(&format!("{}{}\n", tag(cue.start), strip_tags(&cue.text).replace('\n', " ")));
+        if c.get(i + 1).map_or(true, |n| n.start / 10 > cue.end / 10) {
+            s.push_str(&format!("{}\n", tag(cue.end)));
+        }
+    }
+    s
+}
+
 fn stamp(ms: u64, sep: char) -> String {
     format!("{:02}:{:02}:{:02}{sep}{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
 }
@@ -115,4 +160,27 @@ fn strip_tags(s: &str) -> String {
         match c { '<' => inside = true, '>' if inside => inside = false, c if !inside => out.push(c), _ => {} }
     }
     out
+}
+
+#[cfg(test)]
+mod lrc_tests {
+    use super::*;
+
+    #[test]
+    fn lrc_reads_times_repeats_and_blank_ends() {
+        let t = "[ar:Someone]\n[ti:Song]\n[00:01.50]one\n[00:04.00]\n[00:05]two [x]\n[01:02.5][00:20.250]chorus\nno time\n";
+        let cues = parse_lrc(t);
+        let got: Vec<(u64, u64, &str)> = cues.iter().map(|c| (c.start, c.end, c.text.as_str())).collect();
+        assert_eq!(got, [(1500, 4000, "one"), (5000, 20250, "two [x]"), (20250, 62500, "chorus"), (62500, 65500, "chorus")]);
+    }
+
+    #[test]
+    fn lrc_goes_both_ways_with_the_ends_kept() {
+        let srt = "1\n00:00:01,500 --> 00:00:04,000\nHello\nthere\n\n2\n00:00:04,000 --> 00:00:06,250\n<i>Next</i>\n\n";
+        let lrc = convert(srt, "srt", "lrc").unwrap();
+        assert_eq!(lrc, "[00:01.50]Hello there\n[00:04.00]Next\n[00:06.25]\n");
+        let back = convert(&lrc, "lrc", "srt").unwrap();
+        assert_eq!(back, "1\n00:00:01,500 --> 00:00:04,000\nHello there\n\n2\n00:00:04,000 --> 00:00:06,250\nNext\n\n");
+        assert!(convert("[ar:x]\nplain words\n", "lrc", "srt").is_err(), "a file with no times has no subtitles");
+    }
 }

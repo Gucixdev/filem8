@@ -145,7 +145,7 @@ pub fn run(p: &Plan) -> Result<PathBuf, String> {
         }
         How::OwnData => {
             let text = fs::read_to_string(&p.src).map_err(|e| e.to_string())?;
-            let out = if super::ext_of(&p.dst) == "tsv" { data::csv_to_tsv(&text) } else { data::tsv_to_csv(&text) };
+            let out = data::convert(&text, &super::ext_of(&p.src), &super::ext_of(&p.dst))?;
             create_new(&p.dst, out.as_bytes())?;
         }
         How::OwnSubs => {

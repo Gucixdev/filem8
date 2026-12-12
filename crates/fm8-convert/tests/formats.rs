@@ -293,8 +293,8 @@ fn what_each_kind_can_become() {
 
 #[test]
 fn subtitles_need_no_tool_and_archives_need_theirs() {
-    assert_eq!(exts(&["/x/a.srt"], &Tools::none()), ["vtt", "ass"]);
-    assert_eq!(exts(&["/x/a.ass", "/x/b.vtt"], &Tools::none()), ["srt", "vtt", "ass"]);
+    assert_eq!(exts(&["/x/a.srt"], &Tools::none()), ["vtt", "ass", "lrc"]);
+    assert_eq!(exts(&["/x/a.ass", "/x/b.vtt"], &Tools::none()), ["srt", "vtt", "ass", "lrc"]);
     assert!(exts(&["/x/a.zip"], &Tools::none()).is_empty());
     let l = locked(&[PathBuf::from("/x/a.zip")], &Tools::none());
     assert_eq!(l, [Tool::SevenZip]);
@@ -309,4 +309,60 @@ fn locked_names_every_missing_engine_for_a_document() {
     std::fs::write(bin.join("soffice"), "#!/bin/sh\n").unwrap();
     let l = locked(&[PathBuf::from("/x/a.docx")], &Tools::from_dirs(&[bin]));
     assert!(!l.contains(&Tool::Office) && l.contains(&Tool::Pandoc) && l.contains(&Tool::Calibre), "{l:?}");
+}
+
+// ---- records, contacts, lyrics ---------------------------------------------------------------
+
+#[test]
+fn csv_becomes_json_and_jsonl_beside_the_file_and_a_second_run_keeps_both() {
+    let d = dir("records");
+    let src = d.join("people.csv");
+    std::fs::write(&src, "name,age\nAda,36\nAlan,41\n").unwrap();
+    let json = convert(&src, "json", &Tools::none()).unwrap();
+    assert_eq!(json, d.join("people.json"));
+    assert_eq!(std::fs::read_to_string(&json).unwrap(), "[\n  {\n    \"name\": \"Ada\",\n    \"age\": 36\n  },\n  {\n    \"name\": \"Alan\",\n    \"age\": 41\n  }\n]\n");
+    let lines = convert(&json, "jsonl", &Tools::none()).unwrap();
+    assert_eq!(std::fs::read_to_string(&lines).unwrap(), "{\"name\":\"Ada\",\"age\":36}\n{\"name\":\"Alan\",\"age\":41}\n");
+    assert_eq!(convert(&src, "json", &Tools::none()).unwrap(), d.join("people (1).json"), "an existing result is never replaced");
+    let bad = d.join("bad.json");
+    std::fs::write(&bad, "{\"a\": 1}").unwrap();
+    let e = convert(&bad, "csv", &Tools::none()).unwrap_err();
+    assert!(e.contains("array of objects"), "{e}");
+    assert!(!d.join("bad.csv").exists(), "a failed conversion leaves no file");
+}
+
+#[test]
+fn contacts_go_between_vcf_and_csv() {
+    let d = dir("contacts");
+    let src = d.join("book.vcf");
+    std::fs::write(&src, "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Lovelace\r\nTEL:123\r\nEMAIL:ada@example.org\r\nEND:VCARD\r\n").unwrap();
+    let csv = convert(&src, "csv", &Tools::none()).unwrap();
+    assert_eq!(std::fs::read_to_string(&csv).unwrap(), "name,phone,email,org\nAda Lovelace,123,ada@example.org,\n");
+    let back = convert(&csv, "vcf", &Tools::none()).unwrap();
+    assert!(std::fs::read_to_string(back).unwrap().contains("FN:Ada Lovelace\r\n"));
+    let nameless = d.join("x.csv");
+    std::fs::write(&nameless, "phone\n1\n").unwrap();
+    assert!(convert(&nameless, "vcf", &Tools::none()).unwrap_err().contains("name"));
+}
+
+#[test]
+fn lyrics_and_subtitles_convert_both_ways() {
+    let d = dir("lrc");
+    let src = d.join("song.lrc");
+    std::fs::write(&src, "[ti:Song]\n[00:01.00]first\n[00:03.50]second\n[00:05.00]\n").unwrap();
+    let srt = convert(&src, "srt", &Tools::none()).unwrap();
+    assert_eq!(std::fs::read_to_string(&srt).unwrap(), "1\n00:00:01,000 --> 00:00:03,500\nfirst\n\n2\n00:00:03,500 --> 00:00:05,000\nsecond\n\n");
+    let back = convert(&srt, "lrc", &Tools::none()).unwrap();
+    assert_eq!(std::fs::read_to_string(back).unwrap(), "[00:01.00]first\n[00:03.50]second\n[00:05.00]\n");
+}
+
+#[test]
+fn record_formats_are_offered_only_where_they_fit() {
+    let none = Tools::none();
+    assert_eq!(exts(&["/x/a.json"], &none), ["csv", "tsv", "jsonl", "vcf"]);
+    assert_eq!(exts(&["/x/a.vcf"], &none), ["csv", "tsv", "json", "jsonl"]);
+    let csv = exts(&["/x/a.csv"], &none);
+    assert!(csv.contains(&"json") && csv.contains(&"vcf") && !csv.contains(&"xlsx"));
+    assert!(!exts(&["/x/a.json"], &Tools::all()).contains(&"xlsx"), "json is not a sheet");
+    assert!(exts(&["/x/a.json", "/x/b.srt"], &none).is_empty());
 }
