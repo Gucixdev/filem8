@@ -3,6 +3,7 @@
 //! Keys: enter on a folder goes in, alt-up goes up, ctrl-l puts the cursor in the path bar, tab moves between the bar and the list.
 pub mod preview;
 pub mod thumbs;
+pub mod views;
 
 use fm8_core::class::Class;
 use fm8_core::listing::{compare, human_size, list_blocking, Entry, Sort, SortKey};
@@ -43,6 +44,11 @@ pub struct App {
     /// the settings view: the list shows the preferences and Enter changes the one under the cursor
     settings: bool,
     prefs: Prefs,
+    /// folders opened in place in the tree view, and the depth of each row of `entries` there
+    open: HashSet<PathBuf>,
+    depth: Vec<usize>,
+    /// the Miller column: the folders beside the current one
+    side: Vec<PathBuf>,
     prefs_file: PathBuf,
     previewer: preview::Previewer,
     /// request number of the newest preview asked for, and what it was for
@@ -66,6 +72,8 @@ enum Act {
     /// what the key of that name does: an `app` event
     Key(&'static str),
     Convert(Vec<&'static fm8_convert::Format>),
+    /// the views; the choice inside the sub-wheel picks one
+    View,
     /// same-format jobs on pictures (resize, rotate, strip metadata, compress)
     Actions(Vec<fm8_convert::Action>),
     /// converting is possible, but only with programs that are not installed
@@ -116,7 +124,7 @@ pub fn row(e: &Entry) -> String {
     format!("{mark}{}\t{size}", e.name)
 }
 
-const SPEC: &str = "col\n  pathbar id=bar bind=path dirs=1 size=1\n  buttonbar id=tabs items=@tabnames active=tab size=@tabh:0\n  row\n    list id=places size=@sw:0\n    pages bind=mode\n      list id=files multi=1\n      grid id=grid count=@count tile=16x8 prefix=t bind=cur\n    col size=@pw:0\n      pages bind=pvmode\n        list id=pv\n        image bind=pvimg\n  row size=@xh:0\n    text bind=xtext size=44\n    progressbar bind=xfrac max=1\n  text id=status bind=status size=1\n  floatwin id=props bind=props title=Properties from=info w=44 h=10\n  dialog id=purge bind=purge title=\"Delete for good\" from=purgetext buttons=\"Delete,Cancel\" default=1\n  dialog id=ask bind=ask title=\"Move to trash\" from=asktext buttons=\"Trash,Cancel\" default=1\n  dialog id=prompt bind=prompt title=Name from=ptext field=pname buttons=\"OK,Cancel\"\n  pie id=ctx bind=ctx from=ctxitems hub=filem8\n  pie id=sp bind=sp from=spitems hub=settings\n";
+const SPEC: &str = "col\n  pathbar id=bar bind=path dirs=1 size=1\n  buttonbar id=tabs items=@tabnames active=tab size=@tabh:0\n  row\n    list id=places size=@sw:0\n    list id=mp size=@mw:0\n    pages bind=mode\n      list id=files multi=1\n      grid id=grid count=@count tile=16x8 prefix=t bind=cur\n    col size=@pw:0\n      pages bind=pvmode\n        list id=pv\n        image bind=pvimg\n  row size=@xh:0\n    text bind=xtext size=44\n    progressbar bind=xfrac max=1\n  text id=status bind=status size=1\n  floatwin id=props bind=props title=Properties from=info w=44 h=10\n  dialog id=purge bind=purge title=\"Delete for good\" from=purgetext buttons=\"Delete,Cancel\" default=1\n  dialog id=ask bind=ask title=\"Move to trash\" from=asktext buttons=\"Trash,Cancel\" default=1\n  dialog id=prompt bind=prompt title=Name from=ptext field=pname buttons=\"OK,Cancel\"\n  pie id=ctx bind=ctx from=ctxitems hub=filem8\n  pie id=sp bind=sp from=spitems hub=settings\n";
 
 /// What a row of the places sidebar does.
 #[derive(Clone, Debug, PartialEq)]
@@ -138,6 +146,10 @@ pub fn ui() -> Ui {
     ui.hotkey("alt-up", "up");
     ui.hotkey("ctrl-l", "bar");
     ui.hotkey("ctrl-g", "grid");
+    ui.hotkey("alt-1", "viewlist");
+    ui.hotkey("alt-2", "viewdetails");
+    ui.hotkey("alt-3", "viewtree");
+    ui.hotkey("alt-4", "viewmiller");
     ui.hotkey("ctrl-i", "info");
     ui.hotkey("delete", "trash");
     ui.hotkey("ctrl-z", "undo");
@@ -192,7 +204,7 @@ impl App {
 
     /// Like `open`, with the preferences kept in `prefs_file` (the file `filem8` itself uses by default).
     pub fn open_with(dir: &Path, prefs_file: PathBuf, bookmarks_file: PathBuf) -> App {
-        let mut a = App { dir: PathBuf::new(), entries: Vec::new(), error: None, thumbs: thumbs::Thumbs::default(), gen: 0, asked: HashSet::new(), shown: 0, history: fileops::History::default(), pending: None, prompt: None, clip: None, job: None, tabs: Vec::new(), tab: 0, places: Vec::new(), bookmarks: places::load_bookmarks(&bookmarks_file), bookmarks_file, trash: None, settings: false, prefs: Prefs::load(&prefs_file), prefs_file, previewer: preview::Previewer::default(), pv_seq: 0, pv_path: None, acts: Vec::new(), ctx_paths: Vec::new(), tools: fm8_convert::Tools::detect(), conv: None };
+        let mut a = App { dir: PathBuf::new(), entries: Vec::new(), error: None, thumbs: thumbs::Thumbs::default(), gen: 0, asked: HashSet::new(), shown: 0, history: fileops::History::default(), pending: None, prompt: None, clip: None, job: None, tabs: Vec::new(), tab: 0, places: Vec::new(), bookmarks: places::load_bookmarks(&bookmarks_file), bookmarks_file, trash: None, settings: false, prefs: Prefs::load(&prefs_file), open: HashSet::new(), depth: Vec::new(), side: Vec::new(), prefs_file, previewer: preview::Previewer::default(), pv_seq: 0, pv_path: None, acts: Vec::new(), ctx_paths: Vec::new(), tools: fm8_convert::Tools::detect(), conv: None };
         a.go(dir);
         a.tabs = vec![Tab { dir: a.dir.clone(), at: 0 }];
         a
@@ -209,7 +221,13 @@ impl App {
                 let sort = self.sort();
                 v.sort_by(|a, b| compare(a, b, sort));
                 self.dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-                self.entries = v;
+                if self.view() == views::View::Tree {
+                    let (all, depth) = views::flatten(v, &self.open, self.prefs.flag("show_hidden"), sort);
+                    (self.entries, self.depth) = (all, depth);
+                } else {
+                    self.depth = vec![0; v.len()];
+                    self.entries = v;
+                }
                 self.error = None;
                 self.gen += 1;
                 self.asked.clear();
@@ -234,7 +252,9 @@ impl App {
     /// Put what the app knows into the `Ui`: the path text, the rows, the status line.
     pub fn show(&mut self, ui: &mut Ui) {
         ui.set_text("path", &self.dir.display().to_string());
-        ui.set_list("files", self.entries.iter().map(row).collect());
+        let rows = self.rows();
+        ui.set_list("files", rows);
+        self.show_side(ui);
         let status = match &self.error {
             Some(e) => e.clone(),
             None => format!("{} entries", self.entries.len()),
@@ -250,6 +270,52 @@ impl App {
         ui.set("count", self.entries.len() as f64);
         self.show_tabs(ui);
         self.show_places(ui);
+    }
+
+    pub fn view(&self) -> views::View {
+        views::View::parse(&self.prefs.get("lz_view"))
+    }
+
+    /// The text of every row of `entries` in the current view.
+    fn rows(&self) -> Vec<String> {
+        match self.view() {
+            views::View::Details => self.entries.iter().map(views::details_row).collect(),
+            views::View::Tree => self.entries.iter().enumerate().map(|(i, e)| views::tree_row(e, self.depth.get(i).copied().unwrap_or(0), self.open.contains(&e.path))).collect(),
+            _ => self.entries.iter().map(row).collect(),
+        }
+    }
+
+    /// Miller: the folders next to the current one, the current one picked. Closed in the other views.
+    fn show_side(&mut self, ui: &mut Ui) {
+        if self.view() != views::View::Miller {
+            self.side.clear();
+            ui.set("mw", 0.0);
+            return;
+        }
+        let mut near = self.dir.parent().and_then(|p| list_blocking(p).ok()).unwrap_or_default();
+        near.retain(|e| e.is_dir && (self.prefs.flag("show_hidden") || !e.hidden));
+        let sort = self.sort();
+        near.sort_by(|a, b| compare(a, b, sort));
+        let at = near.iter().position(|e| e.path == self.dir).unwrap_or(0);
+        ui.set_list("mp", near.iter().map(|e| format!("/{}", e.name)).collect());
+        ui.select_list("mp", at);
+        self.side = near.into_iter().map(|e| e.path).collect();
+        ui.set("mw", 24.0);
+    }
+
+    /// Show the folder in another view; Miller also opens the preview pane, which lists the folder under the cursor.
+    fn set_view(&mut self, ui: &mut Ui, v: views::View) {
+        self.prefs.set("lz_view", v.name());
+        let _ = self.prefs.save(&self.prefs_file);
+        ui.set("mode", 0.0);
+        if v == views::View::Miller && ui.number("pw") <= 0.0 {
+            ui.set("pw", 44.0);
+        }
+        let dir = self.dir.clone();
+        self.go(&dir);
+        self.show(ui);
+        ui.focus("files");
+        ui.set_text("status", &format!("{} view", v.label()));
     }
 
     /// The sidebar: Home and the XDG folders, the trash, bookmarks (ctrl-d adds the folder shown), mounted disks.
@@ -352,8 +418,13 @@ impl App {
             match entry {
                 Some((p, false)) => self.previewer.ask(self.pv_seq, p),
                 Some((p, true)) => {
-                    let n = std::fs::read_dir(&p).map(|d| d.count()).unwrap_or(0);
-                    ui.set_list("pv", vec![format!("folder, {n} entries")]);
+                    let mut names: Vec<String> = std::fs::read_dir(&p).map(|d| d.flatten().map(|e| { let dir = e.path().is_dir(); format!("{}{}", if dir { "/" } else { " " }, e.file_name().to_string_lossy()) }).collect()).unwrap_or_default();
+                    names.sort_by_key(|n| (!n.starts_with('/'), n.to_lowercase()));
+                    names.truncate(500);
+                    if names.is_empty() {
+                        names.push("empty folder".into());
+                    }
+                    ui.set_list("pv", names);
                     ui.set("pvmode", 0.0);
                 }
                 None => ui.set_list("pv", Vec::new()),
@@ -541,6 +612,8 @@ impl App {
             // over nothing: what needs no selection (with one, ctrl-n still makes a folder and the inner ring stays at eight)
             acts.push((paste.into(), Act::Key("paste")));
             acts.push(("New folder".into(), Act::Key("newdir")));
+            let names: Vec<&str> = views::View::ALL.iter().map(|v| v.label()).collect();
+            acts.push((format!("View>{}", names.join("|")), Act::View));
         }
         ui.set_text("ctxitems", &acts.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>().join(","));
         let (x, y) = at.unwrap_or((-1, -1));
@@ -567,6 +640,11 @@ impl App {
                 }
             }
             Act::Key(k) => self.handle_event(ui, &UiEvent::of("app", k, "")),
+            Act::View => {
+                if let Some(&v) = usize::try_from(kid).ok().and_then(|j| views::View::ALL.get(j)) {
+                    self.set_view(ui, v);
+                }
+            }
             Act::Actions(list) => {
                 if let Some(&a) = usize::try_from(kid).ok().and_then(|j| list.get(j)) {
                     self.start_action(ui, a);
@@ -721,10 +799,32 @@ impl App {
             ("files", "activate") => {
                 if let Some(en) = usize::try_from(e.index).ok().and_then(|i| self.entries.get(i)).filter(|en| en.is_dir) {
                     let p = en.path.clone();
-                    self.go(&p);
-                    self.show(ui);
+                    if self.view() == views::View::Tree {
+                        // the tree opens and closes a folder in place
+                        if !self.open.remove(&p) {
+                            self.open.insert(p);
+                        }
+                        let (dir, at) = (self.dir.clone(), e.index.max(0) as usize);
+                        self.go(&dir);
+                        self.show(ui);
+                        ui.select_list("files", at.min(self.entries.len().saturating_sub(1)));
+                    } else {
+                        self.go(&p);
+                        self.show(ui);
+                    }
                 }
             }
+            ("mp", "activate") => {
+                if let Some(p) = usize::try_from(e.index).ok().and_then(|i| self.side.get(i)).cloned() {
+                    self.go(&p);
+                    self.show(ui);
+                    ui.focus("files");
+                }
+            }
+            ("app", "viewlist") => self.set_view(ui, views::View::List),
+            ("app", "viewdetails") => self.set_view(ui, views::View::Details),
+            ("app", "viewtree") => self.set_view(ui, views::View::Tree),
+            ("app", "viewmiller") => self.set_view(ui, views::View::Miller),
             ("grid", "need") => {
                 let first = e.index.max(0) as usize;
                 for i in first..(first + e.number as usize).min(self.entries.len()) {
@@ -1353,7 +1453,7 @@ mod tests {
         key(&mut ui, Key::Up);
         handle_all(&mut app, &mut ui);
         ui.render(&mut c);
-        assert!(c.to_text().contains("folder, 0 entries") || c.to_text().contains("folder, 1 entries"), "{}", c.to_text());
+        assert!(c.to_text().contains("/rock"), "the folder preview lists what is in it: {}", c.to_text());
         assert!(!c.to_text().contains("second line"), "the old text is gone");
         ui.dispatch(&Event::Key(Key::Char('p'), Mods { ctrl: true, ..Mods::default() }));
         handle_all(&mut app, &mut ui);
@@ -1655,7 +1755,7 @@ mod tests {
         assert_eq!(app.dir, d.join("docs"));
         // nothing under the pointer: only what needs no selection
         app.handle(&mut ui, &UiEvent::of("app", "context", ""));
-        assert_eq!(ui.text_of("ctxitems"), "Paste,New folder");
+        assert_eq!(ui.text_of("ctxitems"), "Paste,New folder,View>List|Details|Tree|Miller");
         assert_eq!((ui.number("ctx.x"), ui.number("ctx.y")), (-1.0, -1.0), "from the keyboard it opens in the middle");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1700,6 +1800,117 @@ mod tests {
         // a text file gets no Actions sector
         context_at(&mut app, &mut ui, "notes.txt");
         assert!(!ui.text_of("ctxitems").contains("Actions"), "{}", ui.text_of("ctxitems"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn views_tree(name: &str) -> PathBuf {
+        let d = tree(name);
+        std::fs::write(d.join("music/rock/a.mp3"), "x").unwrap();
+        std::fs::write(d.join("music/b.mp3"), "xx").unwrap();
+        d
+    }
+
+    fn view_in(app: &mut App, ui: &mut Ui, v: &str) {
+        app.handle(ui, &UiEvent::of("app", v, ""));
+    }
+
+    #[test]
+    fn details_rows_carry_size_date_and_permissions() {
+        let d = views_tree("details");
+        let mut app = open_t(&d);
+        let mut ui = ui();
+        app.show(&mut ui);
+        view_in(&mut app, &mut ui, "viewdetails");
+        assert_eq!(app.view(), views::View::Details);
+        let rows = app.rows();
+        let notes = rows.iter().find(|r| r.contains("notes.txt")).unwrap();
+        let cols: Vec<&str> = notes.split('\t').collect();
+        assert_eq!(cols.len(), 4, "{notes}");
+        assert_eq!(cols[1], "5 B");
+        assert_eq!(cols[2].len(), 16, "a date like 2026-12-12 15:54: {}", cols[2]);
+        assert_eq!(cols[3].len(), 9, "{}", cols[3]);
+        assert!(app.prefs.get("lz_view") == "details", "the choice is kept in the settings file");
+        assert!(std::fs::read_to_string(&app.prefs_file).unwrap().contains("lz_view = details"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_tree_opens_and_closes_a_folder_in_place_and_keeps_the_cursor() {
+        let d = views_tree("treeview");
+        let mut app = open_t(&d);
+        let mut ui = ui();
+        app.show(&mut ui);
+        view_in(&mut app, &mut ui, "viewtree");
+        let names = |a: &App| a.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&app), ["docs", "music", "notes.txt"]);
+        let at = 1;
+        app.handle(&mut ui, &UiEvent { id: "files".into(), kind: "activate".into(), text: String::new(), index: at, number: 0.0 });
+        assert_eq!(names(&app), ["docs", "music", "rock", "b.mp3", "notes.txt"], "music opened under itself, folders first");
+        assert_eq!(app.depth, [0, 0, 1, 1, 0]);
+        assert_eq!(app.dir, d, "still the same folder");
+        assert_eq!(ui.list_selected("files"), Some(1), "the cursor stays on the folder");
+        let rows = app.rows();
+        assert!(rows[1].starts_with("v music") && rows[2].starts_with("  > rock"), "{rows:?}");
+        // a second level, then everything closes again
+        app.handle(&mut ui, &UiEvent { id: "files".into(), kind: "activate".into(), text: String::new(), index: 2, number: 0.0 });
+        assert_eq!(names(&app), ["docs", "music", "rock", "a.mp3", "b.mp3", "notes.txt"]);
+        assert_eq!(app.depth[3], 2);
+        app.handle(&mut ui, &UiEvent { id: "files".into(), kind: "activate".into(), text: String::new(), index: at, number: 0.0 });
+        assert_eq!(names(&app), ["docs", "music", "notes.txt"]);
+        // a row of the tree is still a real entry: copy takes its own path, not the folder's
+        app.handle(&mut ui, &UiEvent { id: "files".into(), kind: "activate".into(), text: String::new(), index: at, number: 0.0 });
+        context_at(&mut app, &mut ui, "b.mp3");
+        pick(&mut app, &mut ui, "Copy", "");
+        assert!(matches!(&app.clip, Some((p, false)) if p == &vec![d.join("music/b.mp3")]), "{:?}", app.clip);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn miller_shows_the_parent_folders_beside_the_list_and_a_click_there_goes_up() {
+        let d = views_tree("miller");
+        let mut app = open_t(&d.join("music"));
+        let mut ui = ui();
+        ui.set("pw", 0.0);
+        app.show(&mut ui);
+        assert_eq!(ui.number("mw"), 0.0, "no side column in the list view");
+        view_in(&mut app, &mut ui, "viewmiller");
+        assert_eq!(ui.number("mw"), 24.0);
+        assert!(ui.number("pw") > 0.0, "the folder under the cursor is listed in the pane on the right");
+        assert_eq!(app.side, [d.join("docs"), d.join("music")].map(|p| p.canonicalize().unwrap()));
+        assert_eq!(ui.list_selected("mp"), Some(1), "the current folder is the picked one");
+        app.handle(&mut ui, &UiEvent { id: "mp".into(), kind: "activate".into(), text: String::new(), index: 0, number: 0.0 });
+        assert_eq!(app.dir, d.join("docs").canonicalize().unwrap());
+        view_in(&mut app, &mut ui, "viewlist");
+        assert_eq!(ui.number("mw"), 0.0, "the column goes away with the view");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_wheel_over_empty_space_switches_the_view() {
+        let d = views_tree("viewwheel");
+        let mut app = open_t(&d.join("docs"));
+        let mut ui = ui();
+        app.show(&mut ui);
+        app.handle(&mut ui, &UiEvent::of("app", "context", ""));
+        pick(&mut app, &mut ui, "View", "Tree");
+        assert_eq!(app.view(), views::View::Tree);
+        assert_eq!(app.prefs.get("lz_view"), "tree");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_link_to_a_folder_is_never_opened_in_the_tree() {
+        let d = views_tree("treelink");
+        std::os::unix::fs::symlink(&d, d.join("music/loop")).unwrap();
+        let mut app = open_t(&d);
+        let mut ui = ui();
+        app.show(&mut ui);
+        view_in(&mut app, &mut ui, "viewtree");
+        app.open.insert(d.join("music"));
+        app.open.insert(d.join("music/loop"));
+        app.go(&d.clone());
+        assert_eq!(app.depth.iter().max(), Some(&1), "the link is listed but nothing is opened under it: {:?}", app.depth);
+        assert_eq!(app.entries.iter().filter(|e| e.name == "loop").count(), 1);
         let _ = std::fs::remove_dir_all(&d);
     }
 }
