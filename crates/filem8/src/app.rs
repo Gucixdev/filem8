@@ -97,6 +97,9 @@ pub struct App {
     pub(crate) pending_open: bool,
     pub settings: Option<SettingsState>,
     pub(crate) confirm: Option<Vec<PathBuf>>,
+    pub palette: Option<crate::palette::Palette>,
+    pub(crate) frecent: fm8_core::frecent::Frecent,
+    pub(crate) frecent_dirty: bool,
     pub theme_request: Option<Theme>,
     pub(crate) bm_rename: Option<(usize, String)>,
     bm_press: Option<(usize, Vec2)>,
@@ -169,12 +172,13 @@ impl App {
         let mut memory = cfg_dir.as_ref().map(|d| FolderMemory::load(&d.join("folders.tsv"))).unwrap_or_default();
         memory.default = defaults_from(&prefs);
         let cols = cfg_dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("columns.tsv")).ok()).map(|s| cols_from_text(&s)).unwrap_or_else(default_cols);
+        let frecent = cfg_dir.as_ref().map(|d| fm8_core::frecent::Frecent::load(&d.join("visited.tsv"))).unwrap_or_default();
         let bookmarks = bm_file.as_ref().map(|f| places::load_bookmarks(f)).unwrap_or_default();
         let mut a = App {
             tabs: vec![], active: 0, other: None, side: 0, layout: Layout::Single, next_uid: 1, places: vec![], bookmarks, path_edit: None, ctx: None,
             status: String::new(), history: History::default(), memory, prefs, cfg_dir, bm_file, real, quit: false, open_external: vec![], find: String::new(), find_at: 0.0,
             cols, cols_dirty: false, owners: RefCell::new(HashMap::new()), thumbs: Thumbs::new(), xfers: vec![], modules: crate::modules::all(), search_open: false, viewer: None, split_viewer: None, trash: None, trash_dlg: None, trash_roots: vec![(fm8_core::trashbin::home_trash(), None)], trash_place: false, icons: crate::iconset::IconSet::off(), preview: PreviewPane::new(), clip: None, drag: None, drops: vec![],
-            closed: vec![], session_saved: String::new(), rename: None, pending_open: false, settings: None, confirm: None, theme_request: None, bm_rename: None, bm_press: None, side_off: 0.0, side_h: 0.0, bm_drag: None,
+            closed: vec![], session_saved: String::new(), rename: None, pending_open: false, settings: None, confirm: None, palette: None, frecent, frecent_dirty: false, theme_request: None, bm_rename: None, bm_press: None, side_off: 0.0, side_h: 0.0, bm_drag: None,
         };
         if real { a.trash_roots = fm8_core::trashbin::roots(); a.trash_place = true; }
         if real { let th = a.prefs.get("icon_theme"); let dark = a.prefs.get("theme") != "light"; a.icons.configure(fm8_core::icontheme::default_search_dirs(), &th, dark); }
@@ -232,11 +236,12 @@ impl App {
         model.sort = Sort { key: key_parse(&v.sort_key), ascending: v.ascending, dirs_first: true };
         let uid = self.next_uid;
         self.next_uid += 1;
+        self.note_visit(&dir);
         Tab { uid, model, back: vec![], fwd: vec![], mode: v.mode, nav: 0, last_list: None, watch: DirWatch::new(&dir).ok() }
     }
 
     /// Close tab `i` of the focused pane (the last one stays) and remember its folder for `reopen_tab`.
-    fn close_tab(&mut self, i: usize) {
+    pub(crate) fn close_tab(&mut self, i: usize) {
         if self.tabs.len() < 2 || i >= self.tabs.len() { return; }
         let t = self.tabs.remove(i);
         self.closed.push(t.model.dir);
@@ -315,7 +320,7 @@ impl App {
         self.layout = l;
     }
 
-    fn cycle_layout(&mut self) {
+    pub(crate) fn cycle_layout(&mut self) {
         let n = match self.layout { Layout::Single => Layout::Dual, Layout::Dual => if self.prefs.flag("preview") { Layout::Preview } else { Layout::Single }, Layout::Preview => Layout::Single };
         self.set_layout(n);
     }
@@ -358,6 +363,7 @@ impl App {
 
     fn enter(&mut self, dir: PathBuf) {
         self.trash = None;
+        self.note_visit(&dir);
         let t = &mut self.tabs[self.active];
         t.model.navigate(dir.clone());
         t.nav += 1;
@@ -366,15 +372,15 @@ impl App {
         self.rename = None;
     }
 
-    fn go_back(&mut self) {
+    pub(crate) fn go_back(&mut self) {
         let t = &mut self.tabs[self.active];
         if let Some(p) = t.back.pop() { t.fwd.push(t.model.dir.clone()); self.enter(p); }
     }
-    fn go_fwd(&mut self) {
+    pub(crate) fn go_fwd(&mut self) {
         let t = &mut self.tabs[self.active];
         if let Some(p) = t.fwd.pop() { t.back.push(t.model.dir.clone()); self.enter(p); }
     }
-    fn go_up(&mut self) {
+    pub(crate) fn go_up(&mut self) {
         if let Some(p) = paths::parent(&self.tabs[self.active].model.dir) { self.goto(p, true); }
     }
     fn go_back_or_up(&mut self) {
@@ -420,7 +426,12 @@ impl App {
         }
     }
 
-    fn undo(&mut self) {
+    pub(crate) fn new_folder_here(&mut self) {
+        let dir = self.tabs[self.active].model.dir.clone();
+        match fileops::new_dir(&dir, &unique_folder_name(&dir)) { Ok(op) => { self.history.push(op); self.tabs[self.active].model.reload(); } Err(e) => self.status = e }
+    }
+
+    pub(crate) fn undo(&mut self) {
         self.status = match self.history.undo() { Ok(s) | Err(s) => s };
         self.reload_all();
     }
@@ -497,7 +508,7 @@ impl App {
         rest
     }
 
-    fn toggle_search(&mut self, ui: &mut Ui) {
+    pub(crate) fn toggle_search(&mut self, ui: &mut Ui) {
         if self.search_open { self.close_search(); } else { self.search_open = true; ui.focus = Some(Id::new("filter-input")); }
     }
 
@@ -642,6 +653,7 @@ impl App {
         ch |= self.poll_xfers();
         ch |= self.poll_modules();
         self.save_session();
+        self.save_frecent();
         ch |= self.thumbs.poll();
         ch |= self.icons.poll();
         ch |= self.preview.poll();
@@ -658,6 +670,8 @@ impl App {
         if self.kb(ui, "new_tab") { let d = self.tabs[self.active].model.dir.clone(); self.new_tab(d); }
         if self.kb(ui, "close_tab") { self.close_tab(self.active); }
         if self.kb(ui, "reopen_tab") { self.reopen_tab(); }
+        if self.kb(ui, "palette") { self.open_palette(false); }
+        if self.kb(ui, "commands") { self.open_palette(true); }
         if self.kb(ui, "path") || ui.take_key(|k, m| m.alt && k == Key::Char('d')) { self.path_edit = Some(self.tabs[self.active].model.dir.to_string_lossy().into_owned()); ui.focus = Some(Id::new("pathedit")); }
         if self.kb(ui, "hidden") { let m = &mut self.tabs[self.active].model; m.show_hidden = !m.show_hidden; m.rebuild_view(); self.remember(); }
         if self.kb(ui, "layout") { self.cycle_layout(); }
@@ -698,10 +712,11 @@ impl App {
             if v.frame(ui) { self.viewer = Some(v); }
             return;
         }
-        let modal = self.settings.is_some() || self.confirm.is_some() || self.trash_dlg.is_some() || self.modules.iter().any(|m| m.has_panel());
+        let modal = self.settings.is_some() || self.confirm.is_some() || self.trash_dlg.is_some() || self.palette.is_some() || self.modules.iter().any(|m| m.has_panel());
         if self.settings.is_some() { self.settings_panel(ui); }
         if self.confirm.is_some() { self.confirm_dialog(ui); }
         if self.trash_dlg.is_some() { self.trash_dialog(ui); }
+        if self.palette.is_some() { self.palette_dialog(ui); }
         let mut goto = None;
         for m in &mut self.modules { if m.has_panel() { goto = goto.or(m.panel(ui)); } }
         if let Some(p) = goto { self.open_path(p, true, false); }
@@ -1187,7 +1202,7 @@ impl App {
                     Act::Trash => self.trash_selection(),
                     Act::CopyOther => if let Some(d) = self.other_dir() { let s = self.tabs[self.active].model.selection(); self.transfer(&s, &d, true); },
                     Act::MoveOther => if let Some(d) = self.other_dir() { let s = self.tabs[self.active].model.selection(); self.transfer(&s, &d, false); },
-                    Act::NewFolder => match fileops::new_dir(&dir, &unique_folder_name(&dir)) { Ok(op) => { self.history.push(op); self.tabs[self.active].model.reload(); } Err(e) => self.status = e },
+                    Act::NewFolder => self.new_folder_here(),
                     Act::Reload => self.tabs[self.active].model.reload(),
                     Act::SelectAll => self.tabs[self.active].model.select_all(),
                     Act::Col(k) => { self.cols[k].on = !self.cols[k].on; self.cols_dirty = true; }

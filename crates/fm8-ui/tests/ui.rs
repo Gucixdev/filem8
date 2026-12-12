@@ -126,6 +126,19 @@ fn text_input_edits() {
 }
 
 #[test]
+fn a_text_input_that_lets_go_of_focus_stops_counting_as_typing_at_once() {
+    let mut ui = Ui::new(Theme::dark());
+    let id = Id::new("t");
+    let r = rect(10.0, 10.0, 300.0, 30.0);
+    let mut s = String::new();
+    run(&mut ui, 0.0, &[mv(50.0, 20.0), Event::MouseDown(Button::Left)], |ui| { ui.text_input(id, r, &mut s, ""); });
+    run(&mut ui, 0.1, &[Event::MouseUp(Button::Left)], |ui| { ui.text_input(id, r, &mut s, ""); });
+    assert!(ui.typing, "focused input: typing");
+    run(&mut ui, 0.2, &[Event::Key(Key::Escape, Mods::default())], |ui| { if ui.text_input(id, r, &mut s, "").cancelled { ui.focus = None; } });
+    assert!(!ui.typing, "Esc released the focus in this very frame, so the next frame's shortcuts are free");
+}
+
+#[test]
 fn tabs_select_close_new() {
     let mut ui = Ui::new(Theme::dark());
     let id = Id::new("tabs");

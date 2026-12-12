@@ -114,7 +114,8 @@ pub struct Ui {
     pub focus: Option<Id>,
     focus_claimed: bool,
     pub typing: bool,
-    typing_now: bool,
+    /// The text input that was focused when it was drawn this frame.
+    typing_now: Option<Id>,
     floats: HashMap<Id, f32>,
     texts: HashMap<Id, (usize, usize)>,
     scroll: HashMap<Id, (f32, f32)>,
@@ -243,7 +244,7 @@ impl Ui {
             focus: None,
             focus_claimed: false,
             typing: false,
-            typing_now: false,
+            typing_now: None,
             floats: HashMap::new(),
             texts: HashMap::new(),
             scroll: HashMap::new(),
@@ -270,7 +271,7 @@ impl Ui {
         self.overlay = DrawList::default();
         self.clips.clear();
         self.focus_claimed = false;
-        self.typing_now = false;
+        self.typing_now = None;
         self.popup_cur = None;
         self.tip_draw = None;
         for e in events {
@@ -328,7 +329,8 @@ impl Ui {
             self.active = None;
             self.drag_origin = None;
         }
-        self.typing = self.typing_now;
+        // an input that gave up focus during the frame (Enter, Esc) no longer eats the next frame's shortcuts
+        self.typing = self.typing_now.is_some() && self.typing_now == self.focus;
         self.popup_prev = self.popup_cur;
         let mut d = std::mem::take(&mut self.dl);
         d.extend(std::mem::take(&mut self.overlay));
@@ -563,7 +565,7 @@ impl Ui {
         }
         let focused = self.focus == Some(id);
         if focused {
-            self.typing_now = true;
+            self.typing_now = Some(id);
             let to_byte = |s: &str, ci: usize| s.char_indices().nth(ci).map(|(b, _)| b).unwrap_or(s.len());
             let keys: Vec<(Key, Mods)> = std::mem::take(&mut self.frame.keys);
             let mut rest = vec![];

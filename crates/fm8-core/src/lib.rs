@@ -1,6 +1,7 @@
 //! fm8-core: the file-manager model, no UI dependency.
 pub mod class;
 pub mod fileops;
+pub mod frecent;
 pub mod fuzzy;
 pub mod icontheme;
 pub mod listing;

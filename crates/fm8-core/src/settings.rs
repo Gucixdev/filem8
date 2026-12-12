@@ -93,6 +93,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("key.close_tab", "ctrl+w"),
     ("key.reopen_tab", "ctrl+shift+t"),
     ("key.path", "ctrl+l"),
+    ("key.palette", "ctrl+k"),
+    ("key.commands", "ctrl+shift+p"),
     ("key.hidden", "ctrl+h"),
     ("key.layout", "f3"),
     ("key.rename", "f2"),

@@ -34,7 +34,7 @@ const ADVANCED: &[Field] = &[
 ];
 
 pub const ACTIONS: &[(&str, &str)] = &[
-    ("new_tab", "New tab"), ("close_tab", "Close tab"), ("reopen_tab", "Reopen closed tab"), ("path", "Edit path"), ("hidden", "Toggle hidden files"),
+    ("new_tab", "New tab"), ("close_tab", "Close tab"), ("reopen_tab", "Reopen closed tab"), ("path", "Edit path"), ("palette", "Go to folder"), ("commands", "Run a command"), ("hidden", "Toggle hidden files"),
     ("layout", "Cycle layout"), ("rename", "Rename"), ("copy", "Copy"), ("cut", "Cut"), ("paste", "Paste"),
     ("bookmark", "Bookmark this folder"), ("settings", "Settings"), ("reload", "Reload"),
 ];

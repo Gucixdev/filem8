@@ -25,7 +25,7 @@ Headless render of the real UI: `filem8 --screenshot out.png [DIR] [WxH] [SCALE]
 | `fm8-ui` | immediate-mode widgets (list menu, pie menu in `src/ui/pie.rs`), layout, theme, display list, CPU rasteriser (software fallback + golden tests); see its README |
 | `fm8-convert` | offline format conversion and picture jobs (own code plus installed tools); see its README |
 | `fm8-usage` | disk usage: folder scan with progress and cancel, squarified treemap and bubble layouts; see its README |
-| `fm8-core` | model: async listing, sort/filter/selection, file ops + undo, own freedesktop trash, bookmarks, mounts, recents, inotify watch, fuzzy, icon-theme lookup, thumbnail cache naming (own MD5) |
+| `fm8-core` | model: async listing, sort/filter/selection, file ops + undo, own freedesktop trash, bookmarks, mounts, recents, inotify watch, fuzzy, frecency list of visited folders, icon-theme lookup, thumbnail cache naming (own MD5) |
 | `fm8-codec` | own std-only decoders: PNG/JPEG(baseline)/GIF/BMP/QOI/TGA/PNM/TIFF/ICO/HDR, tar, zip, inflate |
 | `fm8-preview` | preview loaders: images, text, archives, own glTF/GLB/OBJ/STL + software 3D renderer, PDF page 1 (poppler), audio waveform (`full`) |
 | `filem8` | the app: window (winit), presenter (wgpu, CPU fallback), UI composition, thumbnails, icon set, async transfers |
@@ -61,6 +61,7 @@ finished background job and, if it has one, a panel it draws itself. Modules are
 | tiles: real thumbnails (images, PDF, 3D, video via ffmpeg, audio waveform), size 64-512px slider, checkerboard for alpha, folder collage, info line, hover animation, freedesktop disk cache | done (video/PDF need ffmpeg/pdftoppm, untested without them) |
 | icons from the freedesktop theme (breeze/Papirus/Adwaita, SVG+PNG), symbolic toolbar icons tinted to the UI | done (Papirus unverified on this machine) |
 | filter bar (Ctrl+F, fuzzy name), type-to-find | done (content search **planned**) |
+| Ctrl+K go to a folder you have been to (fuzzy, ranked by how often and how lately; bookmarks and open tabs too), Ctrl+Shift+P command palette | done |
 | rename, copy/cut/paste, drag and drop, new folder, trash, undo | done |
 | async copy/move with progress panel and cancel | done |
 | preview pane in the window (F3), dual pane with per-pane tabs, F5 copy / F6 move | done |
@@ -73,7 +74,7 @@ finished background job and, if it has one, a panel it draws itself. Modules are
 ## Keys
 
 Arrows/PgUp/PgDn/Home/End move; Enter open; Backspace back (or up); Alt+Left/Right/Up history/parent;
-Ctrl+L path; Ctrl+F filter; Ctrl+T/W tabs, Ctrl+Shift+T reopens the last closed one (the tabs of the last session come back on start, switch in Settings); Ctrl+Tab next tab; Ctrl+H hidden; Ctrl+A all; Ctrl+C/X/V; Del trash; Ctrl+Z undo;
+Ctrl+L path; Ctrl+K go to folder; Ctrl+Shift+P commands; Ctrl+F filter; Ctrl+T/W tabs, Ctrl+Shift+T reopens the last closed one (the tabs of the last session come back on start, switch in Settings); Ctrl+Tab next tab; Ctrl+H hidden; Ctrl+A all; Ctrl+C/X/V; Del trash; Ctrl+Z undo;
 Ctrl+1/2/3 list/tiles/compact; F2 rename; F3 layout (single/dual/preview); F5/F6 copy/move to the other pane; Ctrl+D bookmark; Ctrl+, settings; Ctrl+Q quit.
 
 ![filem8 tiles](docs/screenshot.png)
