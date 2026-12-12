@@ -18,10 +18,10 @@ formats! {
     "mp3" "MP3" Audio, "wav" "WAV" Audio, "flac" "FLAC" Audio, "ogg" "OGG" Audio, "opus" "Opus" Audio,
     "m4a" "M4A" Audio, "aac" "AAC" Audio,
     "mp4" "MP4" Video, "webm" "WebM" Video, "mkv" "MKV" Video, "mov" "MOV" Video, "avi" "AVI" Video,
-    "pdf" "PDF" Doc, "docx" "DOCX" Doc, "odt" "ODT" Doc, "rtf" "RTF" Doc, "txt" "TXT" Doc,
+    "pdf" "PDF" Doc, "docx" "DOCX" Doc, "doc" "DOC" Doc, "odt" "ODT" Doc, "rtf" "RTF" Doc, "txt" "TXT" Doc,
     "md" "Markdown" Doc, "html" "HTML" Doc,
-    "xlsx" "XLSX" Sheet, "ods" "ODS" Sheet, "csv" "CSV" Data, "tsv" "TSV" Data,
-    "pptx" "PPTX" Slide, "odp" "ODP" Slide,
+    "xlsx" "XLSX" Sheet, "xls" "XLS" Sheet, "ods" "ODS" Sheet, "csv" "CSV" Data, "tsv" "TSV" Data,
+    "pptx" "PPTX" Slide, "ppt" "PPT" Slide, "odp" "ODP" Slide,
     "zip" "ZIP" Archive, "7z" "7Z" Archive, "tar" "TAR" Archive, "tar.gz" "TAR.GZ" Archive,
     "epub" "EPUB" Book, "mobi" "MOBI" Book, "azw3" "AZW3" Book, "fb2" "FB2" Book,
     "srt" "SRT" Subs, "vtt" "VTT" Subs, "ass" "ASS" Subs,
@@ -49,7 +49,7 @@ const BOOK_IN: &[&str] = &["epub", "mobi", "azw3", "fb2"];
 const PANDOC_IN: &[&str] = &["docx", "odt", "rtf", "html", "htm", "md", "txt", "epub", "fb2"];
 const PANDOC_OUT: &[&str] = &["docx", "odt", "rtf", "html", "md", "txt", "epub"];
 const OFFICE_DOC_IN: &[&str] = &["doc", "docx", "docm", "dotx", "odt", "rtf", "txt", "html", "htm"];
-const OFFICE_DOC_OUT: &[&str] = &["docx", "odt", "rtf", "txt", "html", "pdf"];
+const OFFICE_DOC_OUT: &[&str] = &["docx", "doc", "odt", "rtf", "txt", "html", "pdf"];
 
 pub fn format(ext: &str) -> Option<&'static Format> { FORMATS.iter().find(|f| f.ext == ext) }
 

@@ -220,6 +220,8 @@ fn libreoffice_output_is_moved_next_to_the_source_and_the_scratch_folder_goes() 
     assert_eq!(pdf, d.join("report.pdf"));
     let got = std::fs::read_to_string(&pdf).unwrap();
     assert!(got.starts_with("pdf -env:UserInstallation=file://"), "{got}");
+    let old = convert(&src, "doc", &tools).unwrap();
+    assert!(std::fs::read_to_string(old).unwrap().starts_with("doc "));
     let txt = convert(&src, "txt", &tools).unwrap();
     assert!(std::fs::read_to_string(txt).unwrap().starts_with("txt:Text "));
     let again = convert(&src, "pdf", &tools).unwrap();
@@ -231,7 +233,7 @@ fn libreoffice_output_is_moved_next_to_the_source_and_the_scratch_folder_goes() 
 fn sheets_slides_and_csv_go_through_libreoffice() {
     let (bin, tools) = fake_bin("sheets", &["soffice"]);
     let d = bin.parent().unwrap().to_path_buf();
-    for (name, to) in [("t.xlsx", "csv"), ("t.xlsx", "pdf"), ("t.ods", "xlsx"), ("s.pptx", "pdf"), ("s.odp", "pptx"), ("t.csv", "xlsx")] {
+    for (name, to) in [("t.xlsx", "csv"), ("t.xlsx", "pdf"), ("t.ods", "xlsx"), ("s.pptx", "pdf"), ("s.odp", "pptx"), ("t.csv", "xlsx"), ("t.xlsx", "xls"), ("s.pptx", "ppt"), ("t.xls", "xlsx")] {
         let src = d.join(name);
         std::fs::write(&src, b"x").unwrap();
         let out = convert(&src, to, &tools).unwrap();
@@ -269,13 +271,17 @@ fn exts(paths: &[&str], tools: &Tools) -> Vec<&'static str> {
 fn what_each_kind_can_become() {
     let all = Tools::all();
     let docx = exts(&["/x/a.docx"], &all);
-    for t in ["pdf", "odt", "rtf", "txt", "md", "html", "epub", "mobi"] { assert!(docx.contains(&t), "docx -> {t}"); }
+    for t in ["pdf", "doc", "odt", "rtf", "txt", "md", "html", "epub", "mobi"] { assert!(docx.contains(&t), "docx -> {t}"); }
     assert!(!docx.contains(&"docx") && !docx.contains(&"png") && !docx.contains(&"xlsx"));
     let legacy = exts(&["/x/a.doc"], &all);
     assert!(legacy.contains(&"pdf") && !legacy.contains(&"md"), "legacy .doc only through LibreOffice: {legacy:?}");
     let sheet = exts(&["/x/a.xlsx"], &all);
-    assert!(sheet.contains(&"csv") && sheet.contains(&"ods") && sheet.contains(&"pdf") && !sheet.contains(&"tsv"));
+    assert!(sheet.contains(&"csv") && sheet.contains(&"xls") && sheet.contains(&"ods") && sheet.contains(&"pdf") && !sheet.contains(&"tsv"));
     assert!(exts(&["/x/a.csv"], &all).contains(&"xlsx"));
+    // the whole MS Office family both ways
+    assert!(exts(&["/x/a.xls"], &all).contains(&"xlsx") && exts(&["/x/a.ppt"], &all).contains(&"pptx"));
+    assert!(exts(&["/x/a.pptx"], &all).contains(&"ppt") && exts(&["/x/a.pptx"], &all).contains(&"odp"));
+    assert!(!exts(&["/x/a.doc"], &all).contains(&"doc"), "same format is not offered");
     let zip = exts(&["/x/a.zip"], &all);
     assert_eq!(zip, ["7z", "tar", "tar.gz"]);
     assert_eq!(exts(&["/x/a.rar"], &all), ["zip", "7z", "tar", "tar.gz"]);

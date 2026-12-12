@@ -19,7 +19,7 @@ A route whose tool is not found is hidden, not offered broken. `Tools::detect()`
 | srt, vtt, ass in any direction | own, UTF-8 only, ass styling dropped | real run |
 | zip, 7z, tar, tar.gz (from also rar, iso, tgz, tar.xz, tar.bz2) | `7z` and `tar`: unpack to a hidden folder beside the result, pack, remove it | real run |
 | docx, odt, rtf, txt, md, html, epub | pandoc (`-f`/`-t` given explicitly); binary office formats prefer LibreOffice | fake program, docs read |
-| doc, docx, odt, rtf, txt, html -> pdf, odt, docx...; sheets, slides, csv -> xlsx, ods, pdf, csv | LibreOffice `--convert-to` into a scratch folder | fake program only |
+| MS Office both ways (doc, docx, xls, xlsx, ppt, pptx) and OpenDocument; documents -> pdf; csv <-> sheets | LibreOffice `--convert-to` into a scratch folder | fake program only |
 | epub, mobi, azw3, fb2 and word documents <-> ebooks | Calibre `ebook-convert` (epub also pandoc) | fake program only |
 
 "Fake program" means a shell script standing in for the tool: it proves the plumbing (names, scratch folder, moving the
