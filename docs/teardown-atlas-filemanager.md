@@ -32,7 +32,7 @@ as `BgResult`; the UI never touches the fs from the render path. This is the sam
 |---|---|---|
 | Rust lines, whole tree | 193 906 | measured (`teardown-numbers`) |
 | Rust lines, `atlas-ui` alone | 123 270 (64 %) | measured |
-| Rust lines in `convert/` | about 7 000 plus 1 364 test lines | measured (file sizes, summed by eye) |
+| Rust lines in `atlas-core/src/convert` / `atlas-ui/src/ui/converter` | 7578 / 4018 | measured (`cat *.rs | wc -l`, tests included) |
 | test files | 14 | measured |
 | commits in the clone | 1 (shallow, 2026-12-11) | measured; cadence unknown |
 | releases | 0.1.0 (2026-10-11) .. 0.3.0 (2026-12-10) | read, CHANGELOG |
@@ -44,8 +44,7 @@ For scale: `fm8-convert` plus the pie plus the context wheel is roughly a twenti
 ## Business
 
 Free and open source, no account. Optional one-time "Founding License" lifts limits (panes, profiles, cloud
-connections, **daily conversions**, batch rename). Windows Store first, Linux repos second. Four-person-or-less team is
-a guess; the changelog thanks outside contributors by name. For us this is irrelevant: filem8 has no limits to sell.
+connections, **daily conversions**, batch rename). Windows Store first, Linux repos second. The changelog thanks outside contributors by name; team size is unknown. For us this is irrelevant: filem8 has no limits to sell.
 
 ## What each liked feature really is
 
@@ -114,8 +113,8 @@ selects the folder you came from; sort commands in the palette, same command twi
 
 ## Gap (what Atlas does not do that we can)
 
-- Right-click wheel has no Linux-side sub-ring for "open with"; ours could list `xdg-mime` handlers.
-- Conversion is hidden behind a separate window plus Ctrl+Alt+C in Atlas; ours sits on the right-click wheel (done) and settings are a wheel too (done).
+- An "open with" sub-wheel from the system's handlers for the file type (not seen in Atlas; not searched for either).
+- Atlas opens conversion from its own overlay (Ctrl+Alt+C, selection-based); ours also sits on the right-click wheel, and settings are a wheel too (both done).
 - No keyboard-first path to convert (type the target format); ours could take `convert png` in the palette.
 
 ## Verdict
