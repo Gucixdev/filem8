@@ -2,160 +2,84 @@
 //! selection, `plan` fixes one conversion, `run` executes it. Nothing is uploaded and
 //! no source is touched: the result gets a new name beside the source (or in `out_dir`).
 //! A route whose tool is not installed is hidden; `locked` says which tool would add routes.
+mod catalog;
+mod data;
 mod run;
+mod subs;
 
+pub use catalog::{format, locked, options, route, Backend, Choice, Format, Kind, FORMATS};
 pub use run::{plan, run, Plan};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { Image, Audio, Video, Data }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Format { pub ext: &'static str, pub label: &'static str, pub kind: Kind }
-
-/// Most common first: the pie menu puts the head of this list on its inner ring.
-pub const FORMATS: &[Format] = &[
-    Format { ext: "png", label: "PNG", kind: Kind::Image },
-    Format { ext: "jpg", label: "JPG", kind: Kind::Image },
-    Format { ext: "webp", label: "WebP", kind: Kind::Image },
-    Format { ext: "bmp", label: "BMP", kind: Kind::Image },
-    Format { ext: "gif", label: "GIF", kind: Kind::Image },
-    Format { ext: "tiff", label: "TIFF", kind: Kind::Image },
-    Format { ext: "ico", label: "ICO", kind: Kind::Image },
-    Format { ext: "avif", label: "AVIF", kind: Kind::Image },
-    Format { ext: "mp3", label: "MP3", kind: Kind::Audio },
-    Format { ext: "wav", label: "WAV", kind: Kind::Audio },
-    Format { ext: "flac", label: "FLAC", kind: Kind::Audio },
-    Format { ext: "ogg", label: "OGG", kind: Kind::Audio },
-    Format { ext: "opus", label: "Opus", kind: Kind::Audio },
-    Format { ext: "m4a", label: "M4A", kind: Kind::Audio },
-    Format { ext: "aac", label: "AAC", kind: Kind::Audio },
-    Format { ext: "mp4", label: "MP4", kind: Kind::Video },
-    Format { ext: "webm", label: "WebM", kind: Kind::Video },
-    Format { ext: "mkv", label: "MKV", kind: Kind::Video },
-    Format { ext: "mov", label: "MOV", kind: Kind::Video },
-    Format { ext: "avi", label: "AVI", kind: Kind::Video },
-    Format { ext: "csv", label: "CSV", kind: Kind::Data },
-    Format { ext: "tsv", label: "TSV", kind: Kind::Data },
-];
-
-const IMAGE_IN: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "bmp", "gif", "tiff", "tif", "ico", "avif", "heic", "jxl", "svg",
-    "tga", "qoi", "ppm", "pgm", "pbm", "hdr", "psd", "xcf", "exr",
-];
-const AUDIO_IN: &[&str] = &[
-    "mp3", "wav", "flac", "ogg", "opus", "m4a", "aac", "aiff", "wma", "amr", "ape", "ac3", "wv",
-];
-const VIDEO_IN: &[&str] = &[
-    "mp4", "webm", "mkv", "mov", "avi", "wmv", "flv", "mpeg", "mpg", "m4v", "ts", "3gp", "ogv",
-];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tool { Magick, Ffmpeg }
+pub enum Tool { Magick, Ffmpeg, SevenZip, Tar, Pandoc, Office, Calibre }
 
 impl Tool {
+    pub const ALL: [Tool; 7] =
+        [Tool::Magick, Tool::Ffmpeg, Tool::SevenZip, Tool::Tar, Tool::Pandoc, Tool::Office, Tool::Calibre];
     pub fn name(self) -> &'static str {
-        match self { Tool::Magick => "ImageMagick", Tool::Ffmpeg => "FFmpeg" }
+        match self {
+            Tool::Magick => "ImageMagick", Tool::Ffmpeg => "FFmpeg", Tool::SevenZip => "7-Zip",
+            Tool::Tar => "tar", Tool::Pandoc => "Pandoc", Tool::Office => "LibreOffice",
+            Tool::Calibre => "Calibre",
+        }
     }
+    /// Program names to look for, best first.
+    fn programs(self) -> &'static [&'static str] {
+        match self {
+            Tool::Magick => &["magick", "convert"], Tool::Ffmpeg => &["ffmpeg"],
+            Tool::SevenZip => &["7z", "7zz", "7za"], Tool::Tar => &["tar"], Tool::Pandoc => &["pandoc"],
+            Tool::Office => &["soffice", "libreoffice"], Tool::Calibre => &["ebook-convert"],
+        }
+    }
+    fn index(self) -> usize { Tool::ALL.iter().position(|t| *t == self).unwrap() }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Backend { Own, Tool(Tool) }
-
-/// Tools found on PATH. `all()` is the "everything installed" view used by `locked`.
+/// Tools found on disk. `all()` is the "everything installed" view used by `locked`.
 #[derive(Clone, Debug, Default)]
-pub struct Tools { magick: Option<PathBuf>, ffmpeg: Option<PathBuf> }
+pub struct Tools { found: [Option<PathBuf>; 7] }
 
 impl Tools {
     pub fn detect() -> Tools {
-        Tools {
-            magick: which("magick").or_else(|| which("convert")),
-            ffmpeg: which("ffmpeg"),
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        Tools::from_dirs(&std::env::split_paths(&path).collect::<Vec<_>>())
+    }
+    pub fn from_dirs(dirs: &[PathBuf]) -> Tools {
+        let mut t = Tools::default();
+        for tool in Tool::ALL {
+            t.found[tool.index()] = tool.programs().iter()
+                .find_map(|p| dirs.iter().map(|d| d.join(p)).find(|f| f.is_file()));
         }
+        t
     }
     pub fn none() -> Tools { Tools::default() }
     pub fn all() -> Tools {
-        Tools { magick: Some("magick".into()), ffmpeg: Some("ffmpeg".into()) }
+        let mut t = Tools::default();
+        for tool in Tool::ALL { t.found[tool.index()] = Some(tool.programs()[0].into()); }
+        t
     }
-    pub fn has(&self, t: Tool) -> bool { self.path(t).is_some() }
-    pub(crate) fn path(&self, t: Tool) -> Option<&Path> {
-        match t { Tool::Magick => self.magick.as_deref(), Tool::Ffmpeg => self.ffmpeg.as_deref() }
-    }
-}
-
-fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
-}
-
-pub fn ext_of(p: &Path) -> String {
-    p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
-}
-
-pub fn format(ext: &str) -> Option<&'static Format> { FORMATS.iter().find(|f| f.ext == ext) }
-
-fn kind_of(ext: &str) -> Option<Kind> {
-    if IMAGE_IN.contains(&ext) { Some(Kind::Image) }
-    else if AUDIO_IN.contains(&ext) { Some(Kind::Audio) }
-    else if VIDEO_IN.contains(&ext) { Some(Kind::Video) }
-    else if ext == "csv" || ext == "tsv" { Some(Kind::Data) }
-    else { None }
-}
-
-/// How `src` becomes `target`, or None when no route exists with these tools.
-pub fn route(src: &Path, target: &Format, tools: &Tools) -> Option<Backend> {
-    let s = ext_of(src);
-    let from = kind_of(&s)?;
-    let own_png = target.ext == "png" && own_decodes(&s);
-    let backend = match (from, target.kind) {
-        (Kind::Image, Kind::Image) if own_png => Backend::Own,
-        (Kind::Image, Kind::Image) => Backend::Tool(Tool::Magick),
-        (Kind::Audio, Kind::Audio) | (Kind::Video, Kind::Audio) | (Kind::Video, Kind::Video) => {
-            Backend::Tool(Tool::Ffmpeg)
-        }
-        (Kind::Data, Kind::Data) => Backend::Own,
-        _ => return None,
-    };
-    match backend {
-        Backend::Tool(t) if !tools.has(t) => None,
-        b => Some(b),
+    pub fn has(&self, t: Tool) -> bool { self.found[t.index()].is_some() }
+    pub(crate) fn path(&self, t: Tool) -> PathBuf {
+        self.found[t.index()].clone().unwrap_or_else(|| t.programs()[0].into())
     }
 }
 
-fn own_decodes(ext: &str) -> bool {
-    ["png", "jpg", "jpeg", "gif", "bmp", "qoi", "tga", "ppm", "pgm", "pbm", "tiff", "tif", "ico", "hdr"]
-        .contains(&ext)
-}
+const COMPOUND: [&str; 3] = ["tar.gz", "tar.xz", "tar.bz2"];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Choice { pub target: &'static Format, pub backend: Backend }
-
-/// Targets every selected file can reach (files already in the target format are skipped).
-/// A tool backend wins over Own when the files mix routes (it is the one that can be missing).
-pub fn options(paths: &[PathBuf], tools: &Tools) -> Vec<Choice> {
-    if paths.is_empty() { return Vec::new(); }
-    FORMATS.iter().filter_map(|target| {
-        let mut changed = None;
-        for p in paths {
-            if ext_of(p) == target.ext { continue; }
-            let b = route(p, target, tools)?;
-            if !matches!(changed, Some(Backend::Tool(_))) { changed = Some(b); }
-        }
-        changed.map(|backend| Choice { target, backend })
-    }).collect()
-}
-
-/// Tools that are not installed but would add targets for this selection.
-pub fn locked(paths: &[PathBuf], tools: &Tools) -> Vec<Tool> {
-    let have: Vec<_> = options(paths, tools).iter().map(|c| c.target.ext).collect();
-    let mut out = Vec::new();
-    for c in options(paths, &Tools::all()) {
-        if let Backend::Tool(t) = c.backend {
-            if !have.contains(&c.target.ext) && !tools.has(t) && !out.contains(&t) { out.push(t); }
+/// File name split into stem and lowercase extension; `a.tar.gz` is `a` + `tar.gz`.
+pub fn split_name(p: &Path) -> (String, String) {
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let lower = name.to_lowercase();
+    for c in COMPOUND {
+        if lower.ends_with(&format!(".{c}")) && name.len() > c.len() + 1 {
+            return (name[..name.len() - c.len() - 1].to_string(), c.to_string());
         }
     }
-    out
+    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    (stem, p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default())
 }
+
+pub fn ext_of(p: &Path) -> String { split_name(p).1 }
 
 #[derive(Clone, Debug)]
 pub struct Settings {
