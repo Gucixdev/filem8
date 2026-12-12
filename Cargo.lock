@@ -796,6 +796,7 @@ dependencies = [
  "bytemuck",
  "filem8_view",
  "fm8-codec",
+ "fm8-convert",
  "fm8-core",
  "fm8-preview",
  "fm8-ui",
