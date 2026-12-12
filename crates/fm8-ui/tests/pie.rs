@@ -5,9 +5,8 @@ use std::f32::consts::{PI, TAU};
 const W: u32 = 800;
 const H: u32 = 600;
 const C: Vec2 = Vec2 { x: 400.0, y: 300.0 };
-/// logical constants of the wheel (see src/ui/pie.rs)
-const HUB: f32 = 40.0;
-const RING: f32 = 72.0;
+const HUB: f32 = PIE_HUB;
+const RING: f32 = PIE_RING;
 
 fn items(n: usize) -> Vec<PieItem> {
     (0..n).map(|i| PieItem::new(&format!("Item{i}"))).collect()
@@ -158,4 +157,25 @@ fn the_picture_is_where_the_hit_test_looks() {
     assert_eq!((lit.r, lit.g, lit.b), (t.selection_bg.r, t.selection_bg.g, t.selection_bg.b));
     let other = fb.pixel(at(C, HUB + RING * 0.8, TAU / 8.0 * 5.0).x as u32, at(C, HUB + RING * 0.8, TAU / 8.0 * 5.0).y as u32);
     assert_eq!((other.r, other.g, other.b), (t.bg_alt.r, t.bg_alt.g, t.bg_alt.b));
+}
+
+#[test]
+fn ten_items_with_choices_on_item_six_the_way_out_stays_open_and_the_last_item_is_on_the_same_ring() {
+    // the shape of a file's wheel: Open Copy Cut Rename Trash Convert Picture Pack View More
+    let mut its = items(10);
+    its[5] = PieItem::new("Convert").with_kids(&["png", "jpg", "webp", "bmp"]);
+    let mut w = Wheel::new(its);
+    w.frame(&[Event::MouseMove(C)]);
+    let parent = TAU / 10.0 * 5.0;
+    // hover the item, then every radius up to the choices; a click there would have hit "View" when it was a ring of its own
+    for r in [0.5, 0.9, 1.05, 1.3] {
+        assert_eq!(w.frame(&[Event::MouseMove(at(C, HUB + RING * r, parent))]).0, PieResp::Open);
+    }
+    let step = TAU / 8.0;
+    let want = parent + (2.0 - 1.5) * step;
+    assert_eq!(w.click(at(C, HUB + RING * 1.5, want)), PieResp::Chosen(5, Some(2)));
+    // the tenth item is next to the ninth on the same ring: one click, no second ring
+    let mut w = Wheel::new(items(10));
+    w.frame(&[Event::MouseMove(C)]);
+    assert_eq!(w.click(at(C, HUB + RING / 2.0, TAU / 10.0 * 9.0)), PieResp::Chosen(9, None));
 }

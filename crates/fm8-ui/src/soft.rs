@@ -83,6 +83,28 @@ impl Framebuffer {
         }
     }
 
+    /// Fill `px0..px1` of row `y` with `c`. Opaque colours are a plain copy.
+    fn fill_span(&mut self, y: i32, px0: i32, px1: i32, c: Color) {
+        if px1 <= px0 || c.a == 0 {
+            return;
+        }
+        let i0 = ((y as u32 * self.w + px0 as u32) * 4) as usize;
+        let i1 = ((y as u32 * self.w + px1 as u32) * 4) as usize;
+        let row = &mut self.px[i0..i1];
+        if c.a == 255 {
+            for p in row.as_chunks_mut::<4>().0 {
+                p.copy_from_slice(&[c.r, c.g, c.b, 255]);
+            }
+        } else {
+            let a = c.a as u32;
+            for p in row.as_chunks_mut::<4>().0 {
+                p[0] = ((p[0] as u32 * (255 - a) + c.r as u32 * a + 127) / 255) as u8;
+                p[1] = ((p[1] as u32 * (255 - a) + c.g as u32 * a + 127) / 255) as u8;
+                p[2] = ((p[2] as u32 * (255 - a) + c.b as u32 * a + 127) / 255) as u8;
+            }
+        }
+    }
+
     fn rrect(&mut self, r: Rect, color: Color, radius: f32, border: Option<(f32, Color)>, s: f32, clip: Clip) {
         let (x, y, w, h) = (r.x * s, r.y * s, r.w * s, r.h * s);
         let rad = (radius * s).min(w / 2.0).min(h / 2.0).max(0.0);
@@ -92,8 +114,13 @@ impl Framebuffer {
         let y1 = ((y + h).ceil() as i32).min(clip.y1);
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
         let (hx, hy) = (w / 2.0 - rad, h / 2.0 - rad);
+        // Pixels deeper than `m` inside the shape are fully covered and not on the border: no distance needed.
+        let m = 1.0 + border.map_or(0.0, |(bw, _)| bw * s) + rad;
+        let (sx0, sx1) = (((cx - w / 2.0 + m - 0.5).ceil() as i32).max(x0), ((cx + w / 2.0 - m - 0.5).floor() as i32 + 1).min(x1));
         for py in y0..y1 {
-            for px in x0..x1 {
+            let fast = (py as f32 + 0.5 - cy).abs() <= h / 2.0 - m && sx1 > sx0;
+            let (a, b) = if fast { (sx0, sx1) } else { (x1, x1) };
+            for px in (x0..a).chain(b..x1) {
                 let (dx, dy) = ((px as f32 + 0.5 - cx).abs() - hx, (py as f32 + 0.5 - cy).abs() - hy);
                 let d = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - rad;
                 let cov = (0.5 - d).clamp(0.0, 1.0);
@@ -110,6 +137,9 @@ impl Framebuffer {
                 } else {
                     self.blend(px, py, color, cov);
                 }
+            }
+            if fast {
+                self.fill_span(py, a, b, color);
             }
         }
     }
@@ -140,15 +170,30 @@ impl Framebuffer {
         let (cx, cy, r0, r1) = (c.0 * s, c.1 * s, r0 * s, r1 * s);
         let span = (a1 - a0).clamp(0.0, TAU);
         let full = span >= TAU - 1e-3;
-        let x0 = ((cx - r1 - 1.0).floor() as i32).max(clip.x0);
-        let y0 = ((cy - r1 - 1.0).floor() as i32).max(clip.y0);
-        let x1 = ((cx + r1 + 1.0).ceil() as i32).min(clip.x1);
-        let y1 = ((cy + r1 + 1.0).ceil() as i32).min(clip.y1);
+        // box of the slice: its four corners and the axis points the arc passes through
+        let (mut bx0, mut by0, mut bx1, mut by1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        let mut grow = |r: f32, a: f32| {
+            let (px, py) = (cx + r * a.sin(), cy - r * a.cos());
+            bx0 = bx0.min(px); bx1 = bx1.max(px); by0 = by0.min(py); by1 = by1.max(py);
+        };
+        if full {
+            grow(r1, 0.0); grow(r1, TAU / 4.0); grow(r1, TAU / 2.0); grow(r1, TAU * 0.75);
+        } else {
+            for r in [r0, r1] { grow(r, a0); grow(r, a0 + span); }
+            let mut k = (a0 / (TAU / 4.0)).ceil();
+            while k * (TAU / 4.0) < a0 + span { grow(r1, k * (TAU / 4.0)); k += 1.0; }
+        }
+        let x0 = ((bx0 - 1.0).floor() as i32).max(clip.x0);
+        let y0 = ((by0 - 1.0).floor() as i32).max(clip.y0);
+        let x1 = ((bx1 + 1.0).ceil() as i32).min(clip.x1);
+        let y1 = ((by1 + 1.0).ceil() as i32).min(clip.y1);
+        let (lo2, hi2) = ((r0 - 1.0).max(0.0).powi(2), (r1 + 1.0).powi(2));
         for py in y0..y1 {
             for px in x0..x1 {
                 let (dx, dy) = (px as f32 + 0.5 - cx, py as f32 + 0.5 - cy);
-                let r = dx.hypot(dy);
-                if r > r1 + 1.0 || r < r0 - 1.0 { continue; }
+                let q = dx * dx + dy * dy;
+                if q > hi2 || q < lo2 { continue; }
+                let r = q.sqrt();
                 let mut d = (r - r0).min(r1 - r);
                 if !full {
                     let a = dx.atan2(-dy).rem_euclid(TAU);
@@ -175,12 +220,18 @@ impl Framebuffer {
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
         let (hx, hy) = (w / 2.0 - rad, h / 2.0 - rad);
         for py in y0..y1 {
-            for px in x0..x1 {
+            // where the shape itself is, the shadow is solid: copy that stretch of the row, measure only the fringe
+            let dy = (py as f32 + 0.5 - cy).abs() - hy;
+            let hw = if dy <= 0.0 { hx + rad - 1.0 } else if dy < rad { hx + (rad * rad - dy * dy).sqrt() - 1.0 } else { 0.0 };
+            let (a, b) = if hw > 0.0 { (((cx - hw - 0.5).ceil() as i32).clamp(x0, x1), ((cx + hw - 0.5).floor() as i32 + 1).clamp(x0, x1)) } else { (x1, x1) };
+            let b = b.max(a);
+            for px in (x0..a).chain(b..x1) {
                 let (dx, dy) = ((px as f32 + 0.5 - cx).abs() - hx, (py as f32 + 0.5 - cy).abs() - hy);
                 let d = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - rad;
                 let t = (1.0 - d / blur).clamp(0.0, 1.0);
                 self.blend(px, py, color, t * t * (3.0 - 2.0 * t));
             }
+            self.fill_span(py, a, b, color);
         }
     }
 

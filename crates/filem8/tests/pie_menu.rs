@@ -7,8 +7,8 @@ use std::path::PathBuf;
 const W: u32 = 1000;
 const H: u32 = 600;
 const C: Vec2 = Vec2 { x: 500.0, y: 300.0 };
-const HUB: f32 = 40.0;
-const RING: f32 = 72.0;
+const HUB: f32 = PIE_HUB;
+const RING: f32 = PIE_RING;
 
 fn tmp(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("fm8-pie-{tag}-{}", std::process::id()));
@@ -30,35 +30,54 @@ fn settle(app: &mut App) {
     app.tick();
 }
 
-fn csv_app(tag: &str) -> (App, Ui, PathBuf) {
+fn app_in(tag: &str, files: &[&str], tools: fm8_convert::Tools) -> (App, Ui, PathBuf) {
     let d = tmp(tag);
-    std::fs::write(d.join("people.csv"), "name,age\nAda,36\n").unwrap();
+    for f in files { std::fs::write(d.join(f), "name,age\nAda,36\n").unwrap(); }
     let mut app = App::new_in(d.clone(), None, None, false);
-    app.set_tools_for_test(fm8_convert::Tools::none());
+    app.set_tools_for_test(tools);
     let mut ui = Ui::new(Theme::dark());
     settle(&mut app);
     frame(&mut app, &mut ui, &[]);
     (app, ui, d)
 }
 
+/// Where the item called `label` sits: its angle, and the angle of choice `kid` of its sub-wheel.
+fn angles(app: &mut App, path: &PathBuf, label: &str, kid: Option<&str>) -> (f32, Option<f32>) {
+    let items = app.wheel_labels_for_test(path.clone());
+    let n = items.len();
+    assert!(n <= PIE_FIRST_RING, "one ring in these tests");
+    let i = items.iter().position(|(l, _)| l == label).unwrap_or_else(|| panic!("no {label} in {items:?}"));
+    let parent = TAU / n as f32 * i as f32;
+    let sub = kid.map(|k| {
+        let kids = &items[i].1;
+        let (j, m) = (kids.iter().position(|x| x == k).unwrap_or_else(|| panic!("no {k} in {kids:?}")), kids.len());
+        parent + (j as f32 - (m as f32 - 1.0) / 2.0) * (TAU / m.max(8) as f32)
+    });
+    (parent, sub)
+}
+
+/// Open the wheel on `path`, hover the item, walk straight out to the choice and click it.
+fn pick(app: &mut App, ui: &mut Ui, path: &PathBuf, label: &str, kid: &str) {
+    let (parent, sub) = angles(app, path, label, Some(kid));
+    app.open_wheel_for_test(path.clone(), C);
+    frame(app, ui, &[Event::MouseMove(C)]);
+    // the way out passes every radius between the item and its choices: none of it may close the sub-wheel
+    for r in [0.5, 0.9, 1.05, 1.3] { frame(app, ui, &[Event::MouseMove(at(HUB + RING * r, parent))]); }
+    frame(app, ui, &[Event::MouseMove(at(HUB + RING * 1.5, sub.unwrap()))]);
+    frame(app, ui, &[Event::MouseDown(Button::Left), Event::MouseUp(Button::Left)]);
+}
+
+fn wait_jobs(app: &mut App) {
+    for _ in 0..600 { if !app.transfers_active() { break; } app.tick(); std::thread::sleep(std::time::Duration::from_millis(5)); }
+    settle(app);
+}
+
 #[test]
 fn a_right_click_wheel_converts_on_a_worker_and_leaves_the_source() {
-    let (mut app, mut ui, d) = csv_app("conv");
-    let opts = fm8_convert::options(&[d.join("people.csv")], &fm8_convert::Tools::none());
-    let j = opts.iter().position(|o| o.target.ext == "json").expect("csv offers json");
-    let m = opts.len();
-    // the file's wheel: Open Copy Cut Paste Rename Trash Convert View, so Convert is item 6 of 8
-    app.open_wheel_for_test(d.join("people.csv"), C);
-    frame(&mut app, &mut ui, &[Event::MouseMove(C)]);
-    let parent = TAU / 8.0 * 6.0;
-    frame(&mut app, &mut ui, &[Event::MouseMove(at(HUB + RING / 2.0, parent))]);
-    let step = TAU / m.max(8) as f32;
-    let a = parent + (j as f32 - (m as f32 - 1.0) / 2.0) * step;
-    frame(&mut app, &mut ui, &[Event::MouseMove(at(HUB + RING * 1.5, a))]);
-    frame(&mut app, &mut ui, &[Event::MouseDown(Button::Left), Event::MouseUp(Button::Left)]);
+    let (mut app, mut ui, d) = app_in("conv", &["people.csv"], fm8_convert::Tools::none());
+    pick(&mut app, &mut ui, &d.join("people.csv"), "Convert", "JSON");
     assert!(app.status.contains("Working"), "{:?}", app.status);
-    settle(&mut app);
-    for _ in 0..200 { if !app.transfers_active() { break; } app.tick(); std::thread::sleep(std::time::Duration::from_millis(5)); }
+    wait_jobs(&mut app);
     let out = std::fs::read_to_string(d.join("people.json")).expect("the converted file");
     assert!(out.contains("\"Ada\""), "{out}");
     assert!(d.join("people.csv").exists(), "the source stays");
@@ -66,23 +85,39 @@ fn a_right_click_wheel_converts_on_a_worker_and_leaves_the_source() {
 }
 
 #[test]
-fn a_file_with_no_converter_has_no_convert_item() {
-    let d = tmp("none");
-    std::fs::write(d.join("a.xyz"), "x").unwrap();
-    let mut app = App::new_in(d.clone(), None, None, false);
-    app.set_tools_for_test(fm8_convert::Tools::none());
-    let mut ui = Ui::new(Theme::dark());
-    settle(&mut app);
+fn the_wheel_can_pack_a_file_into_every_archive_format_that_is_installed() {
+    let tools = fm8_convert::Tools::detect();
+    let want: Vec<_> = fm8_convert::pack_options(&[PathBuf::from("x")], &tools).iter().map(|f| f.label).collect();
+    if want.is_empty() { eprintln!("SKIPPED: no archiver installed"); return; }
+    let (mut app, mut ui, d) = app_in("pack", &["people.csv"], tools);
+    let items = app.wheel_labels_for_test(d.join("people.csv"));
+    let kids = &items.iter().find(|(l, _)| l == "Pack").expect("a Pack item").1;
+    assert_eq!(kids, &want.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    pick(&mut app, &mut ui, &d.join("people.csv"), "Pack", "ZIP");
+    wait_jobs(&mut app);
+    assert!(d.join("people.zip").metadata().unwrap().len() > 0, "{:?}", app.status);
+    assert!(app.status.starts_with("Made people.zip"), "{:?}", app.status);
+}
+
+#[test]
+fn view_is_a_slot_of_the_same_ring_and_does_not_sit_between_an_item_and_its_choices() {
+    let (mut app, _ui, d) = app_in("ring", &["a.csv"], fm8_convert::Tools::detect());
+    let items = app.wheel_labels_for_test(d.join("a.csv"));
+    let names: Vec<_> = items.iter().map(|(l, _)| l.as_str()).collect();
+    assert!(names.contains(&"View") && names.contains(&"Convert"), "{names:?}");
+    assert!(names.len() <= PIE_FIRST_RING, "everything on the first ring: {names:?}");
+}
+
+#[test]
+fn a_file_with_no_converter_has_only_the_plain_items() {
+    let (mut app, mut ui, d) = app_in("none", &["a.xyz"], fm8_convert::Tools::none());
+    let items = app.wheel_labels_for_test(d.join("a.xyz"));
+    assert_eq!(items.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["Open", "Copy", "Cut", "Rename", "Trash", "View"]);
     app.open_wheel_for_test(d.join("a.xyz"), C);
     frame(&mut app, &mut ui, &[Event::MouseMove(C)]);
-    // Open Copy Cut Paste Rename Trash View: seven items, the eighth slot (angle 7/8) is empty
-    frame(&mut app, &mut ui, &[Event::MouseMove(at(HUB + RING / 2.0, TAU / 8.0 * 7.0))]);
+    // slots are 60 degrees wide now: View is the last, 5 of 6; an angle between Trash and View picks neither alone
+    let (view, _) = angles(&mut app, &d.join("a.xyz"), "View", None);
+    frame(&mut app, &mut ui, &[Event::MouseMove(at(HUB + RING / 2.0, view))]);
     frame(&mut app, &mut ui, &[Event::MouseDown(Button::Left), Event::MouseUp(Button::Left)]);
-    assert!(app.status.is_empty(), "nothing was picked: {:?}", app.status);
-    // slot 6 is View and opens the viewer
-    app.open_wheel_for_test(d.join("a.xyz"), C);
-    frame(&mut app, &mut ui, &[Event::MouseMove(C)]);
-    frame(&mut app, &mut ui, &[Event::MouseMove(at(HUB + RING / 2.0, TAU / 8.0 * 6.0))]);
-    frame(&mut app, &mut ui, &[Event::MouseDown(Button::Left), Event::MouseUp(Button::Left)]);
-    assert!(app.viewer_open(), "slot 6 is View");
+    assert!(app.viewer_open(), "View opens the viewer");
 }

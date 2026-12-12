@@ -1,5 +1,5 @@
-//! `Ui::pie`: a radial menu. The first eight items sit on the inner ring, the next sixteen on the ring outside it and
-//! so on; item 0 is on top and they go clockwise. An item with choices (`kids`) brings out a sub-wheel on the ring
+//! `Ui::pie`: a radial menu. The first twelve items sit on the inner ring, the next twenty-four on the ring outside it
+//! and so on (a ring beyond the first has fixed slots, so a few items there never stretch round the whole circle); item 0 is on top and they go clockwise. An item with choices (`kids`) brings out a sub-wheel on the ring
 //! beyond all the item rings, its choices centred on the parent. Moving over an item highlights it, a click picks it, a
 //! click on the hub or outside closes the wheel. Keys: arrows and Tab turn the highlight, Enter or Space picks (or opens
 //! the choices), Esc leaves the choices and then closes.
@@ -8,10 +8,14 @@
 use super::*;
 use std::f32::consts::{PI, TAU};
 
-/// radius of the hub, in logical pixels
-const HUB: f32 = 40.0;
-/// width of a ring
-const RING: f32 = 72.0;
+/// Radius of the hub, in logical pixels.
+pub const PIE_HUB: f32 = 44.0;
+/// Width of a ring.
+pub const PIE_RING: f32 = 84.0;
+/// Items the inner ring holds; ring `k` holds `k` times as many.
+pub const PIE_FIRST_RING: usize = 12;
+const HUB: f32 = PIE_HUB;
+const RING: f32 = PIE_RING;
 /// a sub-wheel never packs its choices closer than a turn divided by this
 const MIN_SLOTS: usize = 8;
 /// space left between neighbouring sectors
@@ -49,16 +53,17 @@ pub enum PieResp {
 
 /// How many sectors ring `k` (from 1) holds when it is full.
 fn capacity(k: usize) -> usize {
-    8 * k
+    PIE_FIRST_RING * k
 }
 
-/// The ring (from 1), the slot on it and the sectors on that ring for item `i` of `n`.
+/// The ring (from 1), the slot on it and the sectors on that ring for item `i` of `n`. The inner ring is shared out
+/// among its items; an outer ring keeps all its slots, empty or not.
 fn place(i: usize, n: usize) -> (usize, usize, usize) {
     let (mut k, mut start) = (1, 0);
     loop {
         let here = (n - start).min(capacity(k));
         if i < start + here {
-            return (k, i - start, here);
+            return (k, i - start, if k == 1 { here } else { capacity(k) });
         }
         start += here;
         k += 1;
@@ -96,9 +101,10 @@ fn item_at(r: f32, a: f32, n: usize) -> Option<usize> {
     if k > rings(n) || start >= n {
         return None;
     }
-    let count = (n - start).min(capacity(k));
+    let count = if k == 1 { n.min(capacity(1)) } else { capacity(k) };
     let s = TAU / count as f32;
-    Some(start + (((a + s / 2.0).rem_euclid(TAU) / s) as usize).min(count - 1))
+    let i = start + (((a + s / 2.0).rem_euclid(TAU) / s) as usize).min(count - 1);
+    (i < n).then_some(i)
 }
 
 fn sub_step(m: usize) -> f32 {
@@ -337,16 +343,18 @@ mod tests {
         assert_eq!(item_at(r, TAU - 0.01, n), Some(0), "just left of the top is still item 0");
         assert_eq!(item_at(HUB - 1.0, 0.0, n), None, "the hub is not an item");
         assert_eq!(item_at(HUB + RING + 5.0, 0.0, n), None, "no second ring for 8 items");
+        assert_eq!(item_at(r, TAU / 12.0 * 1.0, 12), Some(1), "twelve items share the one ring");
     }
 
     #[test]
     fn more_than_eight_items_grow_a_ring_outward() {
-        assert_eq!((rings(8), rings(9), rings(24), rings(25)), (1, 2, 2, 3));
-        assert_eq!(place(8, 10), (2, 0, 2));
-        assert_eq!(place(9, 10), (2, 1, 2));
+        assert_eq!((rings(12), rings(13), rings(36), rings(37)), (1, 2, 2, 3));
+        assert_eq!(place(12, 14), (2, 0, 24));
+        assert_eq!(place(13, 14), (2, 1, 24));
         let r2 = HUB + RING * 1.5;
-        assert_eq!(item_at(r2, 0.0, 10), Some(8));
-        assert_eq!(item_at(r2, PI, 10), Some(9));
+        assert_eq!(item_at(r2, 0.0, 14), Some(12));
+        assert_eq!(item_at(r2, TAU / 24.0, 14), Some(13));
+        assert_eq!(item_at(r2, PI, 14), None, "an empty slot of the outer ring is nothing, not the last item stretched");
     }
 
     #[test]

@@ -23,6 +23,8 @@ enum How {
     OwnData,
     OwnSubs,
     Cmd(Step),
+    /// like `Cmd`, but a half-written output is removed when the tool fails
+    Pack(Step),
     /// run `step` in `tmp`, then move `made` to the destination
     Staged { tmp: PathBuf, step: Step, made: PathBuf },
     /// unpack into `tmp`, pack what is there into the destination
@@ -30,6 +32,10 @@ enum How {
 }
 
 impl Plan {
+    pub(crate) fn pack(src: PathBuf, dst: PathBuf, prog: PathBuf, args: Vec<String>, cwd: Option<PathBuf>) -> Plan {
+        Plan { src, dst, how: How::Pack(Step { prog, args, cwd }) }
+    }
+
     pub(crate) fn command(src: PathBuf, dst: PathBuf, prog: PathBuf, args: Vec<String>) -> Plan {
         Plan { src, dst, how: How::Cmd(Step { prog, args, cwd: None }) }
     }
@@ -37,7 +43,7 @@ impl Plan {
     /// The external command lines known before running (an archive's packing step is built after unpacking).
     pub fn commands(&self) -> Vec<(PathBuf, Vec<String>)> {
         match &self.how {
-            How::Cmd(s) | How::Staged { step: s, .. } | How::Archive { extract: s, .. } => {
+            How::Cmd(s) | How::Pack(s) | How::Staged { step: s, .. } | How::Archive { extract: s, .. } => {
                 vec![(s.prog.clone(), s.args.clone())]
             }
             _ => Vec::new(),
@@ -110,6 +116,8 @@ pub fn plan(src: &Path, target: &Format, tools: &Tools, set: &Settings) -> Resul
             };
             How::Archive { tmp, extract, pack, packer }
         }
+        // compressors and rar are used by packing only; no conversion route names them
+        Backend::Tool(t) => return Err(format!("{} has no conversion route", t.name())),
     };
     Ok(Plan { src, dst, how })
 }
@@ -155,6 +163,7 @@ pub fn run(p: &Plan) -> Result<PathBuf, String> {
             create_new(&p.dst, out.as_bytes())?;
         }
         How::Cmd(step) => exec(step)?,
+        How::Pack(step) => if let Err(e) = exec(step) { let _ = fs::remove_file(&p.dst); return Err(e); },
         How::Staged { tmp, step, made } => {
             let r = (|| {
                 fs::create_dir_all(tmp.join("out")).map_err(|e| e.to_string())?;

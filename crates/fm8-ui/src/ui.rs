@@ -128,7 +128,7 @@ pub struct Ui {
 }
 
 mod pie;
-pub use pie::{PieItem, PieResp};
+pub use pie::{PieItem, PieResp, PIE_FIRST_RING, PIE_HUB, PIE_RING};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BtnStyle {

@@ -51,7 +51,7 @@ Light build keeps resvg (SVG icons for breeze/Papirus) as its one heavy dependen
 | bookmarks (add/rename/reorder/remove/drop; GTK compatible), XDG dirs, mounts (one per device), recents | done |
 | settings panel (Ctrl+,) persisted, live apply; editable key bindings | done |
 | breadcrumbs (full path) + editable path bar with completion | done |
-| right-click pie menu (`Ui::pie`, sectors drawn by `Cmd::Sector`): inner ring Open/Copy/Cut/Paste/Rename/Trash, a Convert sub-wheel (formats from `fm8-convert`, a missing tool hides its routes) and a Picture sub-wheel (resize, rotate, strip, compress); conversions run on a worker thread and land beside the source | done in headless tests, never seen on the real screen |
+| right-click pie menu (`Ui::pie`, sectors drawn by `Cmd::Sector`): one ring: Open, Copy, Cut, Rename, Trash, View and the sub-wheels Convert (formats from `fm8-convert`), Picture (resize, rotate, strip, compress), Pack (zip, 7z, tar and its compressed forms, jar, rar) and More (new tab, bookmark, other pane); a missing program hides its routes; jobs run on a worker thread and land beside the source | done in headless tests, never seen on the real screen |
 | audio playback | built |
 
 ## Keys

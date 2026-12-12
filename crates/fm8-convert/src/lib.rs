@@ -6,26 +6,31 @@ mod actions;
 mod catalog;
 mod data;
 mod json;
+mod pack;
 mod run;
 mod subs;
 mod vcard;
 
 pub use actions::{actions, plan_action, Action};
 pub use catalog::{format, locked, options, route, Backend, Choice, Format, Kind, FORMATS};
+pub use pack::{pack_options, plan_pack, PackFormat, PACK_FORMATS};
 pub use run::{plan, run, Plan};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tool { Magick, Ffmpeg, SevenZip, Tar, Pandoc, Office, Calibre }
+pub enum Tool { Magick, Ffmpeg, SevenZip, Tar, Pandoc, Office, Calibre, Gzip, Xz, Bzip2, Zstd, Rar }
 
 impl Tool {
-    pub const ALL: [Tool; 7] =
-        [Tool::Magick, Tool::Ffmpeg, Tool::SevenZip, Tool::Tar, Tool::Pandoc, Tool::Office, Tool::Calibre];
+    pub const ALL: [Tool; 12] = [
+        Tool::Magick, Tool::Ffmpeg, Tool::SevenZip, Tool::Tar, Tool::Pandoc, Tool::Office, Tool::Calibre,
+        Tool::Gzip, Tool::Xz, Tool::Bzip2, Tool::Zstd, Tool::Rar,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Tool::Magick => "ImageMagick", Tool::Ffmpeg => "FFmpeg", Tool::SevenZip => "7-Zip",
             Tool::Tar => "tar", Tool::Pandoc => "Pandoc", Tool::Office => "LibreOffice",
-            Tool::Calibre => "Calibre",
+            Tool::Calibre => "Calibre", Tool::Gzip => "gzip", Tool::Xz => "xz", Tool::Bzip2 => "bzip2",
+            Tool::Zstd => "zstd", Tool::Rar => "rar (WinRAR)",
         }
     }
     /// Program names to look for, best first.
@@ -34,6 +39,8 @@ impl Tool {
             Tool::Magick => &["magick", "convert"], Tool::Ffmpeg => &["ffmpeg"],
             Tool::SevenZip => &["7z", "7zz", "7za"], Tool::Tar => &["tar"], Tool::Pandoc => &["pandoc"],
             Tool::Office => &["soffice", "libreoffice"], Tool::Calibre => &["ebook-convert"],
+            Tool::Gzip => &["gzip"], Tool::Xz => &["xz"], Tool::Bzip2 => &["bzip2"], Tool::Zstd => &["zstd"],
+            Tool::Rar => &["rar"],
         }
     }
     fn index(self) -> usize { Tool::ALL.iter().position(|t| *t == self).unwrap() }
@@ -41,7 +48,7 @@ impl Tool {
 
 /// Tools found on disk. `all()` is the "everything installed" view used by `locked`.
 #[derive(Clone, Debug, Default)]
-pub struct Tools { found: [Option<PathBuf>; 7] }
+pub struct Tools { found: [Option<PathBuf>; Tool::ALL.len()] }
 
 impl Tools {
     pub fn detect() -> Tools {

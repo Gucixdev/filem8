@@ -55,7 +55,7 @@ pub(crate) enum Ctx {
 }
 
 #[derive(Clone, Copy)]
-enum Act { Convert(usize), Pic(usize), Open, View, NewTab, AddBookmark, Rename, Copy, Cut, Paste, PasteInto, Trash, CopyOther, MoveOther, NewFolder, Reload, SelectAll, Col(usize), BmRename, BmUp, BmDown, BmRemove, TrRestore, TrDelete, TrEmpty, Nop }
+enum Act { Convert(usize), Pic(usize), Pack(usize), Open, View, NewTab, AddBookmark, Rename, Copy, Cut, Paste, PasteInto, Trash, CopyOther, MoveOther, NewFolder, Reload, SelectAll, Col(usize), BmRename, BmUp, BmDown, BmRemove, TrRestore, TrDelete, TrEmpty, Nop }
 
 pub(crate) struct Drag { pub paths: Vec<PathBuf> }
 
@@ -452,6 +452,13 @@ impl App {
     pub fn thumbs_busy(&self) -> bool { self.thumbs.busy() }
 
     pub fn transfers_active(&self) -> bool { !self.xfers.is_empty() || !self.jobs.is_empty() }
+
+    /// Test hook: the labels of the wheel for `path` (each with its choices), in ring order.
+    pub fn wheel_labels_for_test(&mut self, path: PathBuf) -> Vec<(String, Vec<String>)> {
+        let d = path.is_dir();
+        let (items, _) = self.wheel_items(&Ctx::Entry(path, d));
+        items.into_iter().map(|(p, _, _)| (p.label, p.kids.into_iter().map(|k| k.0).collect())).collect()
+    }
 
     pub fn viewer_open(&self) -> bool { self.viewer.is_some() }
 
@@ -971,33 +978,37 @@ impl App {
             Ctx::Entry(path, is_dir) => {
                 let sel = self.tabs[self.active].model.selection();
                 let sel = if sel.is_empty() { vec![path.clone()] } else { sel };
+                let group = |name: &str, kids: Vec<(&str, Act)>| {
+                    let mut it = PieItem::new(name);
+                    it.kids = kids.iter().map(|(k, _)| (k.to_string(), true)).collect();
+                    (it, Act::Nop, kids.into_iter().map(|(_, a)| a).collect::<Vec<_>>())
+                };
                 v.push(one("Open", Act::Open));
                 v.push(one("Copy", Act::Copy));
                 v.push(one("Cut", Act::Cut));
-                v.push(if *is_dir { if paste_ok { one("Paste into", Act::PasteInto) } else { off("Paste into", Act::PasteInto) } } else { off("Paste", Act::Nop) });
+                if *is_dir { v.push(if paste_ok { one("Paste into", Act::PasteInto) } else { off("Paste into", Act::PasteInto) }); }
                 v.push(one("Rename", Act::Rename));
                 v.push(one("Trash", Act::Trash));
                 let opts = fm8_convert::options(&sel, &self.tools);
                 if !opts.is_empty() {
-                    let mut it = PieItem::new("Convert");
-                    it.kids = opts.iter().map(|o| (o.target.label.to_string(), true)).collect();
-                    v.push((it, Act::Nop, (0..opts.len()).map(Act::Convert).collect()));
+                    let kids: Vec<(&str, Act)> = opts.iter().enumerate().map(|(i, o)| (o.target.label, Act::Convert(i))).collect();
+                    v.push(group("Convert", kids));
                 }
                 let acts = fm8_convert::actions(&sel, &self.tools);
                 if !acts.is_empty() {
-                    let mut it = PieItem::new("Picture");
-                    it.kids = acts.iter().map(|a| (a.label().to_string(), true)).collect();
-                    v.push((it, Act::Nop, (0..acts.len()).map(Act::Pic).collect()));
+                    let kids: Vec<(&str, Act)> = acts.iter().enumerate().map(|(i, a)| (a.label(), Act::Pic(i))).collect();
+                    v.push(group("Picture", kids));
                 }
-                v.push(if *is_dir { off("View", Act::View) } else { one("View", Act::View) });
-                if *is_dir {
-                    v.push(one("New tab", Act::NewTab));
-                    v.push(one("Bookmark", Act::AddBookmark));
+                let packs = fm8_convert::pack_options(&sel, &self.tools);
+                if !packs.is_empty() {
+                    let kids: Vec<(&str, Act)> = packs.iter().enumerate().map(|(i, f)| (f.label, Act::Pack(i))).collect();
+                    v.push(group("Pack", kids));
                 }
-                if self.layout == Layout::Dual {
-                    v.push(one("To other pane", Act::CopyOther));
-                    v.push(one("Move to other", Act::MoveOther));
-                }
+                if !*is_dir { v.push(one("View", Act::View)); }
+                let mut more: Vec<(&str, Act)> = vec![];
+                if *is_dir { more.push(("New tab", Act::NewTab)); more.push(("Bookmark", Act::AddBookmark)); }
+                if self.layout == Layout::Dual { more.push(("Copy to other pane", Act::CopyOther)); more.push(("Move to other pane", Act::MoveOther)); }
+                if !more.is_empty() { v.push(group("More", more)); }
                 if sel.len() > 1 { format!("{} items", sel.len()) } else if *is_dir { "folder".into() } else { "file".into() }
             }
             _ => {
@@ -1089,6 +1100,10 @@ impl App {
                     Act::Convert(j) => {
                         let sel = self.sel_or(&path);
                         if let Some(o) = fm8_convert::options(&sel, &self.tools).get(j) { self.start_job(crate::convert_jobs::Work::Convert(o.target), sel); }
+                    }
+                    Act::Pack(j) => {
+                        let sel = self.sel_or(&path);
+                        if let Some(f) = fm8_convert::pack_options(&sel, &self.tools).get(j) { self.start_job(crate::convert_jobs::Work::Pack(f), sel); }
                     }
                     Act::Pic(j) => {
                         let sel = self.sel_or(&path);
