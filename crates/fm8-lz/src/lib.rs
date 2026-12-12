@@ -66,6 +66,8 @@ enum Act {
     /// what the key of that name does: an `app` event
     Key(&'static str),
     Convert(Vec<&'static fm8_convert::Format>),
+    /// same-format jobs on pictures (resize, rotate, strip metadata, compress)
+    Actions(Vec<fm8_convert::Action>),
     /// converting is possible, but only with programs that are not installed
     Missing(Vec<fm8_convert::Tool>),
 }
@@ -73,8 +75,9 @@ enum Act {
 /// One running conversion: an answer per source file arrives on `rx`.
 struct Conv {
     rx: std::sync::mpsc::Receiver<Result<PathBuf, String>>,
-    name: String,
-    to: &'static str,
+    /// what the status line says while it runs and when it is over, e.g. `converting a.csv to tsv`, `converted a.csv to tsv`
+    doing: String,
+    did: String,
     total: usize,
     done: usize,
     failed: Vec<String>,
@@ -518,6 +521,7 @@ impl App {
             acts.push(("Rename".into(), Act::Key("rename")));
             acts.push(("Trash".into(), Act::Key("trash")));
             acts.push(("Properties".into(), Act::Key("info")));
+            let todo = fm8_convert::actions(paths, &self.tools);
             let options = fm8_convert::options(paths, &self.tools);
             if !options.is_empty() {
                 let to: Vec<&'static fm8_convert::Format> = options.iter().map(|c| c.target).collect();
@@ -528,6 +532,10 @@ impl App {
                 if !missing.is_empty() {
                     acts.push(("Convert".into(), Act::Missing(missing)));
                 }
+            }
+            if !todo.is_empty() {
+                let names: Vec<&str> = todo.iter().map(|a| a.label()).collect();
+                acts.push((format!("Actions>{}", names.join("|")), Act::Actions(todo)));
             }
         } else {
             // over nothing: what needs no selection (with one, ctrl-n still makes a folder and the inner ring stays at eight)
@@ -559,6 +567,11 @@ impl App {
                 }
             }
             Act::Key(k) => self.handle_event(ui, &UiEvent::of("app", k, "")),
+            Act::Actions(list) => {
+                if let Some(&a) = usize::try_from(kid).ok().and_then(|j| list.get(j)) {
+                    self.start_action(ui, a);
+                }
+            }
             Act::Convert(to) => {
                 if let Some(&fmt) = usize::try_from(kid).ok().and_then(|j| to.get(j)) {
                     self.start_convert(ui, fmt);
@@ -574,29 +587,46 @@ impl App {
     /// Convert the paths the wheel was opened for to `to`, one after the other on a thread of their own; the files land
     /// beside their sources and never replace anything.
     fn start_convert(&mut self, ui: &mut Ui, to: &'static fm8_convert::Format) {
+        let tools = self.tools.clone();
+        let name = self.ctx_name();
+        let (doing, did) = (format!("converting {name} to {}", to.ext), format!("converted {name} to {}", to.ext));
+        self.start_job(ui, doing, did, move |s| fm8_convert::plan(s, to, &tools, &fm8_convert::Settings::default()).and_then(|p| fm8_convert::run(&p)));
+    }
+
+    /// A same-format job (resize, rotate, ...) on the paths the wheel was opened for.
+    fn start_action(&mut self, ui: &mut Ui, a: fm8_convert::Action) {
+        let tools = self.tools.clone();
+        let name = self.ctx_name();
+        let (doing, did) = (format!("{} {name}", a.label().to_lowercase()), format!("{}: {name}", a.label()));
+        self.start_job(ui, doing, did, move |s| fm8_convert::plan_action(s, a, &tools, &fm8_convert::Settings::default()).and_then(|p| fm8_convert::run(&p)));
+    }
+
+    fn ctx_name(&self) -> String {
+        match self.ctx_paths.as_slice() {
+            [one] => one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            many => format!("{} items", many.len()),
+        }
+    }
+
+    /// Run `one` over every wheel path on a thread of its own; `poll_convert` shows the progress.
+    fn start_job(&mut self, ui: &mut Ui, doing: String, did: String, one: impl Fn(&Path) -> Result<PathBuf, String> + Send + 'static) {
         if self.conv.is_some() || self.job.is_some() {
             ui.set_text("status", "still busy with the last job");
             return;
         }
-        let (srcs, tools) = (self.ctx_paths.clone(), self.tools.clone());
-        let name = match srcs.as_slice() {
-            [one] => one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            many => format!("{} items", many.len()),
-        };
+        let srcs = self.ctx_paths.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let total = srcs.len();
         std::thread::spawn(move || {
-            let set = fm8_convert::Settings::default();
             for s in srcs {
-                let done = fm8_convert::plan(&s, to, &tools, &set).and_then(|p| fm8_convert::run(&p));
-                if tx.send(done).is_err() {
+                if tx.send(one(&s)).is_err() {
                     break;
                 }
             }
         });
         ui.clear_list_marks("files");
-        ui.set_text("status", &format!("converting {name} to {}...", to.ext));
-        self.conv = Some(Conv { rx, name, to: to.ext, total, done: 0, failed: Vec::new() });
+        ui.set_text("status", &format!("{doing}..."));
+        self.conv = Some(Conv { rx, doing, did, total, done: 0, failed: Vec::new() });
     }
 
     /// Shows how far the running conversion is, or takes its result.
@@ -623,7 +653,7 @@ impl App {
         }
         if c.done < c.total {
             let fraction = c.done as f64 / c.total as f64;
-            ui.set_text("xtext", &format!("converting {} to {}  {}/{}", c.name, c.to, c.done, c.total));
+            ui.set_text("xtext", &format!("{}  {}/{}", c.doing, c.done, c.total));
             ui.set("xfrac", fraction);
             ui.set("xh", 1.0);
             return;
@@ -631,7 +661,7 @@ impl App {
         let Some(c) = self.conv.take() else { return };
         ui.set("xh", 0.0);
         let msg = match c.failed.first() {
-            None => format!("converted {} to {}", c.name, c.to),
+            None => c.did.clone(),
             Some(first) => format!("{} of {} failed: {first}", c.failed.len(), c.total),
         };
         self.refresh(ui, &msg);
@@ -1637,5 +1667,39 @@ mod tests {
         ui.render(&mut c);
         ui.dispatch(&Event::Key(Key::F(10), Mods { shift: true, ..Mods::default() }));
         assert!(ui.take_events().iter().any(|e| e.id == "app" && e.kind == "context"));
+    }
+
+    #[test]
+    fn the_actions_sector_rotates_a_picture_beside_the_original() {
+        let tools = fm8_convert::Tools::detect();
+        if !tools.has(fm8_convert::Tool::Magick) {
+            eprintln!("SKIPPED: ImageMagick is not installed");
+            return;
+        }
+        let d = tree("actions");
+        let mut b = b"P6\n32 16\n255\n".to_vec();
+        b.extend((0..32 * 16 * 3).map(|i| (i % 251) as u8));
+        std::fs::write(d.join("p.ppm"), b).unwrap();
+        let fmt = fm8_convert::format("png").unwrap();
+        let (set, none) = (fm8_convert::Settings::default(), fm8_convert::Tools::none());
+        let png = fm8_convert::run(&fm8_convert::plan(&d.join("p.ppm"), fmt, &none, &set).unwrap()).unwrap();
+        let mut app = open_t(&d);
+        app.tools = tools;
+        let mut ui = ui();
+        app.show(&mut ui);
+        context_at(&mut app, &mut ui, "p.png");
+        let items = ui.text_of("ctxitems");
+        assert!(items.contains(",Actions>Resize|Rotate right|Rotate left|Strip metadata|Compress"), "{items}");
+        pick(&mut app, &mut ui, "Actions", "Rotate right");
+        finish_conversion(&mut app, &mut ui);
+        let out = d.join("p (rotated).png");
+        let wh = |p: &Path| { let b = std::fs::read(p).unwrap(); (u32::from_be_bytes(b[16..20].try_into().unwrap()), u32::from_be_bytes(b[20..24].try_into().unwrap())) };
+        assert_eq!(wh(&out), (16, 32));
+        assert_eq!(wh(&png), (32, 16), "the original is untouched");
+        assert!(ui.text_of("status").contains("Rotate right: p.png"), "{}", ui.text_of("status"));
+        // a text file gets no Actions sector
+        context_at(&mut app, &mut ui, "notes.txt");
+        assert!(!ui.text_of("ctxitems").contains("Actions"), "{}", ui.text_of("ctxitems"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -30,6 +30,10 @@ enum How {
 }
 
 impl Plan {
+    pub(crate) fn command(src: PathBuf, dst: PathBuf, prog: PathBuf, args: Vec<String>) -> Plan {
+        Plan { src, dst, how: How::Cmd(Step { prog, args, cwd: None }) }
+    }
+
     /// The external command lines known before running (an archive's packing step is built after unpacking).
     pub fn commands(&self) -> Vec<(PathBuf, Vec<String>)> {
         match &self.how {
@@ -122,7 +126,7 @@ fn pandoc_name(ext: &str, output: bool) -> &str {
 }
 
 /// `name.ext`, else `name (1).ext`, `name (2).ext`...: an existing file is never replaced.
-fn unique(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+pub(crate) fn unique(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     let first = dir.join(format!("{stem}.{ext}"));
     if !first.exists() { return first; }
     (1..).map(|n| dir.join(format!("{stem} ({n}).{ext}"))).find(|p| !p.exists()).unwrap()

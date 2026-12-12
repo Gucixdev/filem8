@@ -95,7 +95,7 @@ selects the folder you came from; sort commands in the palette, same command twi
 
 ## Steal
 
-1. **Actions ring** beside Convert: resize, rotate, strip metadata, compress, compress PDF, outputs beside the source with a suffix. Cheap with ImageMagick plus our own PNG route.
+1. **Actions ring** beside Convert (done 2026-12-12, `fm8_convert::Action`, sub-wheel "Actions"; compress-PDF left out): resize, rotate, strip metadata, compress, compress PDF, outputs beside the source with a suffix. Cheap with ImageMagick plus our own PNG route.
 2. **Wider native routes**: json/jsonl/toml/csv, vCard, svg -> png, PDF -> page images, lrc/ttml/smi, zip as a "package" target. (Our catalog has none of json/vcf/svg.)
 3. **Sizes and shapes of the views**: Miller column 250 px / row 26 px with count and load state in the header; tree right-to-left column dropping; per-tab view memory.
 4. **One palette engine** with a spec (sections, icon, description, badge) shared by command palette and Ctrl+K, Tab for descriptions, collapsible sections, no flicker while results refresh.

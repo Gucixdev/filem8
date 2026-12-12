@@ -20,6 +20,7 @@ A route whose tool is not found is hidden, not offered broken. `Tools::detect()`
 | zip, 7z, tar, tar.gz (from also rar, iso, tgz, tar.xz, tar.bz2) | `7z` and `tar`: unpack to a hidden folder beside the result, pack, remove it | real run |
 | docx, odt, rtf, txt, md, html, epub | pandoc (`-f`/`-t` given explicitly); binary office formats prefer LibreOffice | fake program, docs read |
 | MS Office both ways (doc, docx, xls, xlsx, ppt, pptx) and OpenDocument; documents -> pdf; csv <-> sheets | LibreOffice `--convert-to` into a scratch folder | fake program only |
+| same-format picture jobs `Action`: resize (longest edge, shrink only), rotate left/right, strip metadata, compress; `NAME (resized).ext` beside the source | ImageMagick | real run, tested |
 | epub, mobi, azw3, fb2 and word documents <-> ebooks | Calibre `ebook-convert` (epub also pandoc) | fake program only |
 
 "Fake program" means a shell script standing in for the tool: it proves the plumbing (names, scratch folder, moving the

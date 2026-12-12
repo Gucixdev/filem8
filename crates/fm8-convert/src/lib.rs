@@ -2,11 +2,13 @@
 //! selection, `plan` fixes one conversion, `run` executes it. Nothing is uploaded and
 //! no source is touched: the result gets a new name beside the source (or in `out_dir`).
 //! A route whose tool is not installed is hidden; `locked` says which tool would add routes.
+mod actions;
 mod catalog;
 mod data;
 mod run;
 mod subs;
 
+pub use actions::{actions, plan_action, Action};
 pub use catalog::{format, locked, options, route, Backend, Choice, Format, Kind, FORMATS};
 pub use run::{plan, run, Plan};
 use std::path::{Path, PathBuf};
