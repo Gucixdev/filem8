@@ -20,6 +20,7 @@ const GENERAL: &[Field] = &[
     Field { key: "sort", label: "Sort by", hint: "", kind: Kind::Choice(SORTS) },
     Field { key: "sort_ascending", label: "Ascending order", hint: "", kind: Kind::Bool },
     Field { key: "confirm_trash", label: "Confirm before moving to trash", hint: "Ctrl+Z always undoes", kind: Kind::Bool },
+    Field { key: "restore_session", label: "Reopen the tabs of the last session", hint: "not when a folder is given on the command line", kind: Kind::Bool },
     Field { key: "preview", label: "Preview panel available", hint: "F3 cycles single / dual / preview", kind: Kind::Bool },
 ];
 const APPEARANCE: &[Field] = &[
@@ -33,7 +34,7 @@ const ADVANCED: &[Field] = &[
 ];
 
 pub const ACTIONS: &[(&str, &str)] = &[
-    ("new_tab", "New tab"), ("close_tab", "Close tab"), ("path", "Edit path"), ("hidden", "Toggle hidden files"),
+    ("new_tab", "New tab"), ("close_tab", "Close tab"), ("reopen_tab", "Reopen closed tab"), ("path", "Edit path"), ("hidden", "Toggle hidden files"),
     ("layout", "Cycle layout"), ("rename", "Rename"), ("copy", "Copy"), ("cut", "Cut"), ("paste", "Paste"),
     ("bookmark", "Bookmark this folder"), ("settings", "Settings"), ("reload", "Reload"),
 ];

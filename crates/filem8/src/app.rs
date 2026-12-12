@@ -57,6 +57,9 @@ pub(crate) enum Ctx {
 #[derive(Clone, Copy)]
 enum Act { Mod(usize, usize, usize), Open, View, NewTab, AddBookmark, Rename, Copy, Cut, Paste, PasteInto, Trash, CopyOther, MoveOther, NewFolder, Reload, SelectAll, Col(usize), BmRename, BmUp, BmDown, BmRemove, TrRestore, TrDelete, TrEmpty, Nop }
 
+/// closed tabs remembered
+const CLOSED_KEPT: usize = 20;
+
 pub(crate) struct Drag { pub paths: Vec<PathBuf> }
 
 pub struct App {
@@ -113,6 +116,10 @@ pub struct App {
     pub(crate) trash_dlg: Option<crate::trash_ui::TrashDlg>,
     pub(crate) trash_roots: Vec<(PathBuf, Option<PathBuf>)>,
     pub(crate) trash_place: bool,
+    /// folders of tabs closed this run, most recent last (Ctrl+Shift+T brings them back)
+    closed: Vec<PathBuf>,
+    /// what `session` last wrote, so it is written again only when the tabs change
+    session_saved: String,
 }
 
 pub fn fmt_time(t: Option<std::time::SystemTime>) -> String {
@@ -167,7 +174,7 @@ impl App {
             tabs: vec![], active: 0, other: None, side: 0, layout: Layout::Single, next_uid: 1, places: vec![], bookmarks, path_edit: None, ctx: None,
             status: String::new(), history: History::default(), memory, prefs, cfg_dir, bm_file, real, quit: false, open_external: vec![], find: String::new(), find_at: 0.0,
             cols, cols_dirty: false, owners: RefCell::new(HashMap::new()), thumbs: Thumbs::new(), xfers: vec![], modules: crate::modules::all(), search_open: false, viewer: None, split_viewer: None, trash: None, trash_dlg: None, trash_roots: vec![(fm8_core::trashbin::home_trash(), None)], trash_place: false, icons: crate::iconset::IconSet::off(), preview: PreviewPane::new(), clip: None, drag: None, drops: vec![],
-            rename: None, pending_open: false, settings: None, confirm: None, theme_request: None, bm_rename: None, bm_press: None, side_off: 0.0, side_h: 0.0, bm_drag: None,
+            closed: vec![], session_saved: String::new(), rename: None, pending_open: false, settings: None, confirm: None, theme_request: None, bm_rename: None, bm_press: None, side_off: 0.0, side_h: 0.0, bm_drag: None,
         };
         if real { a.trash_roots = fm8_core::trashbin::roots(); a.trash_place = true; }
         if real { let th = a.prefs.get("icon_theme"); let dark = a.prefs.get("theme") != "light"; a.icons.configure(fm8_core::icontheme::default_search_dirs(), &th, dark); }
@@ -226,6 +233,58 @@ impl App {
         let uid = self.next_uid;
         self.next_uid += 1;
         Tab { uid, model, back: vec![], fwd: vec![], mode: v.mode, nav: 0, last_list: None, watch: DirWatch::new(&dir).ok() }
+    }
+
+    /// Close tab `i` of the focused pane (the last one stays) and remember its folder for `reopen_tab`.
+    fn close_tab(&mut self, i: usize) {
+        if self.tabs.len() < 2 || i >= self.tabs.len() { return; }
+        let t = self.tabs.remove(i);
+        self.closed.push(t.model.dir);
+        if self.closed.len() > CLOSED_KEPT { self.closed.remove(0); }
+        self.active = self.active.min(self.tabs.len() - 1);
+    }
+
+    /// Open the folder of the most recently closed tab again; folders that are gone since are passed over.
+    pub fn reopen_tab(&mut self) {
+        while let Some(d) = self.closed.pop() {
+            if d.is_dir() { self.status = format!("Reopened {}", d.display()); self.new_tab(d); return; }
+        }
+        self.status = "No closed tab to reopen".into();
+    }
+
+    /// The tabs as the session file holds them: the active index, then one folder per line.
+    fn session_text(&self) -> String {
+        let dirs: Vec<String> = self.tabs.iter().map(|t| t.model.dir.to_string_lossy().into_owned()).filter(|d| !d.contains('\n')).collect();
+        format!("{}\n{}\n", self.active, dirs.join("\n"))
+    }
+
+    /// Bring back the tabs of the last session (when the setting is on and the folders still exist). The caller
+    /// decides when: a folder named on the command line means "open that", not "carry on".
+    pub fn restore_session(&mut self) -> bool {
+        if !self.prefs.flag("restore_session") { return false; }
+        let Some(text) = self.cfg_dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("session")).ok()) else { return false };
+        let mut lines = text.lines();
+        let active: usize = lines.next().and_then(|l| l.parse().ok()).unwrap_or(0);
+        let dirs: Vec<(usize, PathBuf)> = lines.enumerate().map(|(i, l)| (i, PathBuf::from(l))).filter(|(_, p)| p.is_dir()).collect();
+        if dirs.is_empty() { return false; }
+        // the active tab is the one that was, or the nearest that survived
+        let pick = dirs.iter().position(|(i, _)| *i >= active).unwrap_or(dirs.len() - 1);
+        self.tabs.clear();
+        for (_, d) in dirs { let t = self.make_tab(d); self.tabs.push(t); }
+        self.active = pick;
+        self.session_saved = self.session_text();
+        true
+    }
+
+    fn save_session(&mut self) {
+        let Some(d) = &self.cfg_dir else { return };
+        if !self.prefs.flag("restore_session") { return; }
+        let text = self.session_text();
+        if text != self.session_saved {
+            let _ = std::fs::create_dir_all(d);
+            let _ = std::fs::write(d.join("session"), &text);
+            self.session_saved = text;
+        }
     }
 
     pub fn new_tab(&mut self, dir: PathBuf) {
@@ -582,6 +641,7 @@ impl App {
         if let Some(o) = self.other.as_mut() { let a = o.active; for (i, t) in o.tabs.iter_mut().enumerate() { ch |= tick_tab(t, i == a); } }
         ch |= self.poll_xfers();
         ch |= self.poll_modules();
+        self.save_session();
         ch |= self.thumbs.poll();
         ch |= self.icons.poll();
         ch |= self.preview.poll();
@@ -596,7 +656,8 @@ impl App {
     fn shortcuts(&mut self, ui: &mut Ui) {
         if self.trash.is_some() { self.trash_keys(ui); }
         if self.kb(ui, "new_tab") { let d = self.tabs[self.active].model.dir.clone(); self.new_tab(d); }
-        if self.kb(ui, "close_tab") && self.tabs.len() > 1 { self.tabs.remove(self.active); self.active = self.active.min(self.tabs.len() - 1); }
+        if self.kb(ui, "close_tab") { self.close_tab(self.active); }
+        if self.kb(ui, "reopen_tab") { self.reopen_tab(); }
         if self.kb(ui, "path") || ui.take_key(|k, m| m.alt && k == Key::Char('d')) { self.path_edit = Some(self.tabs[self.active].model.dir.to_string_lossy().into_owned()); ui.focus = Some(Id::new("pathedit")); }
         if self.kb(ui, "hidden") { let m = &mut self.tabs[self.active].model; m.show_hidden = !m.show_hidden; m.rebuild_view(); self.remember(); }
         if self.kb(ui, "layout") { self.cycle_layout(); }
@@ -697,7 +758,7 @@ impl App {
         { let c = ui.theme.fg; ui.icon_img = self.icons.symbolic(Icon::Plus, 18.0, [c.r, c.g, c.b]); }
         let tr = ui.tabs(Id::new("tabs").with(pid), tabbar, &titles, self.active, true);
         if let Some(i) = tr.select { self.active = i; }
-        if let Some(i) = tr.close { if self.tabs.len() > 1 { self.tabs.remove(i); self.active = self.active.min(self.tabs.len() - 1); } }
+        if let Some(i) = tr.close { self.close_tab(i); }
         if tr.new { let d = self.tabs[self.active].model.dir.clone(); self.new_tab(d); }
         if self.layout == Layout::Dual && focused { ui.draw().rect(rect(r.x, r.y, r.w, 2.0), t.accent); }
         if self.trash.is_some() && focused { self.trash_view(ui, rest); return; }

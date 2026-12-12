@@ -293,8 +293,10 @@ fn main() {
     }
     let theme_file = fm8_core::settings::config_dir().join("theme");
     let ui = Ui::new(load_theme(&theme_file));
-    let start = args.first().map(|a| fm8_core::paths::expand(a)).filter(|p| p.is_dir()).unwrap_or_else(fm8_core::paths::home);
-    let mut shell = Shell { win: None, app: App::new(start, true), ui, events: vec![], mods: Mods::default(), start: Instant::now(), scale_override: std::env::var("FM8_SCALE").ok().and_then(|s| s.parse().ok()), theme_mtime: std::fs::metadata(&theme_file).and_then(|m| m.modified()).ok(), theme_file };
+    let given = args.first().map(|a| fm8_core::paths::expand(a)).filter(|p| p.is_dir());
+    let mut app = App::new(given.clone().unwrap_or_else(fm8_core::paths::home), true);
+    if given.is_none() { app.restore_session(); }
+    let mut shell = Shell { win: None, app, ui, events: vec![], mods: Mods::default(), start: Instant::now(), scale_override: std::env::var("FM8_SCALE").ok().and_then(|s| s.parse().ok()), theme_mtime: std::fs::metadata(&theme_file).and_then(|m| m.modified()).ok(), theme_file };
     let el = EventLoop::new().expect("event loop");
     el.run_app(&mut shell).expect("run");
 }

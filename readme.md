@@ -73,7 +73,7 @@ finished background job and, if it has one, a panel it draws itself. Modules are
 ## Keys
 
 Arrows/PgUp/PgDn/Home/End move; Enter open; Backspace back (or up); Alt+Left/Right/Up history/parent;
-Ctrl+L path; Ctrl+F filter; Ctrl+T/W tabs; Ctrl+Tab next tab; Ctrl+H hidden; Ctrl+A all; Ctrl+C/X/V; Del trash; Ctrl+Z undo;
+Ctrl+L path; Ctrl+F filter; Ctrl+T/W tabs, Ctrl+Shift+T reopens the last closed one (the tabs of the last session come back on start, switch in Settings); Ctrl+Tab next tab; Ctrl+H hidden; Ctrl+A all; Ctrl+C/X/V; Del trash; Ctrl+Z undo;
 Ctrl+1/2/3 list/tiles/compact; F2 rename; F3 layout (single/dual/preview); F5/F6 copy/move to the other pane; Ctrl+D bookmark; Ctrl+, settings; Ctrl+Q quit.
 
 ![filem8 tiles](docs/screenshot.png)
