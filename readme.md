@@ -43,7 +43,7 @@ finished background job and, if it has one, a panel it draws itself. Modules are
 | module | feature | adds |
 |---|---|---|
 | `conversions` | `conversions` (default) | Convert, Picture and Pack groups in the wheel (`fm8-convert`) |
-| `filesystem` | `filesystem` (default) | Usage in the wheel of a folder or of empty space: scans on a worker thread, then a treemap or bubbles of the contents; click a folder to go in, Backspace back, Open here to take the tab there (`fm8-usage`) |
+| `filesystem` | `filesystem` (default) | Usage in the wheel of a folder or of empty space: scans on a worker thread, then a treemap or bubbles of the contents; click a folder to go in, Backspace back, Open here to take the tab there, Rescan to walk it again. A finished scan is kept in memory and in `~/.cache/filem8/usage` (one file per folder), so reopening it, or a folder below it, is instant and says how old the picture is (`fm8-usage`) |
 
 `cargo build -p filem8 --no-default-features` builds the plain file manager. Planned: more in the filesystem module (mounts), torrents (needs a free MIT library first), command palette, sessions, Quick Look.
 

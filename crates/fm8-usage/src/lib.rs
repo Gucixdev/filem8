@@ -2,6 +2,7 @@
 //! likes, with progress and cancel), `treemap` lays sizes out as tiles, `bubbles` as circles. Nothing here draws or
 //! knows about a window.
 pub mod bubbles;
+pub mod cache;
 mod scan;
 pub mod treemap;
 

@@ -2,27 +2,48 @@
 //! are in) scans it on a worker thread and opens a panel with a treemap or bubbles of the folder's contents; a click
 //! on a folder goes into it, Backspace or a crumb goes back, "Open here" takes the file manager there.
 //! Scanning and layout are in `fm8-usage`; this file is the panel and the plumbing.
+//!
+//! A finished scan is kept: in memory while the app runs (so closing and reopening is instant) and on disk under the
+//! user's cache folder (so it survives a restart). A scan of a folder answers for the folders below it. The panel says
+//! how old the picture is and has a Rescan button; nothing is rescanned on its own.
 use super::{Group, Module};
 use fm8_core::class::{classify_name, Class};
 use fm8_core::listing::human_size;
 use fm8_ui::*;
-use fm8_usage::{bubbles, scan, treemap, Node, Opts, Progress, R};
+use fm8_usage::{bubbles, cache, scan, treemap, Node, Opts, Progress, R};
 use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const USAGE: usize = 0;
 /// bubbles drawn at one level; the rest are one grey bubble
 const BUBBLES: usize = 48;
 /// a tile smaller than this (px) is not drawn or clickable
 const MIN_TILE: f32 = 3.0;
+/// scans kept in memory
+const KEEP_SCANS: usize = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode { Treemap, Bubbles }
 
-struct Scanning { path: PathBuf, prog: Arc<Progress>, rx: Receiver<Node>, mode: Mode }
+struct Scanning { path: PathBuf, prog: Arc<Progress>, rx: Receiver<Done>, mode: Mode }
+
+/// What the worker hands back: a tree for `root` taken at `at`, and where the folder asked for is in it.
+struct Done { root: PathBuf, tree: Node, trail: Vec<usize>, at: u64 }
+
+/// A scan kept in memory.
+struct Kept { root: PathBuf, tree: Arc<Node>, at: u64 }
+
+fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
+
+/// `$XDG_CACHE_HOME/filem8/usage`, else `~/.cache/filem8/usage`; none when neither is known.
+fn default_cache_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".cache")))?;
+    Some(base.join("filem8/usage"))
+}
 
 /// One thing in the layout: the child it stands for (`None` for the folded rest) and where it is.
 #[derive(Clone, Copy)]
@@ -30,7 +51,9 @@ struct Tile { child: Option<usize>, r: R, round: bool }
 
 struct Shown {
     root: PathBuf,
-    tree: Node,
+    tree: Arc<Node>,
+    /// when the scan was taken (unix seconds)
+    at: u64,
     /// child indices from the root down to the folder on show
     trail: Vec<usize>,
     mode: Mode,
@@ -39,17 +62,36 @@ struct Shown {
 }
 
 #[derive(Default)]
-pub struct Filesystem { scanning: Option<Scanning>, shown: Option<Shown> }
+pub struct Filesystem { scanning: Option<Scanning>, shown: Option<Shown>, kept: Vec<Kept>, cache_dir: Option<PathBuf> }
 
 impl Filesystem {
-    pub fn new() -> Filesystem { Filesystem::default() }
+    pub fn new() -> Filesystem { Filesystem { cache_dir: default_cache_dir(), ..Filesystem::default() } }
 
-    fn start(&mut self, path: PathBuf, mode: Mode) -> String {
+    /// Show a scan from memory if there is one for this folder or above it.
+    fn from_memory(&mut self, path: &Path, mode: Mode) -> Option<String> {
+        let (k, trail) = self.kept.iter().filter(|k| path.starts_with(&k.root)).filter_map(|k| Some((k, cache::descend(&k.tree, path.strip_prefix(&k.root).ok()?)?))).max_by_key(|(k, _)| k.root.as_os_str().len())?;
+        let status = report(path, &k.tree, &trail, k.at);
+        self.shown = Some(Shown { root: k.root.clone(), tree: k.tree.clone(), at: k.at, trail, mode, cache: None });
+        Some(status)
+    }
+
+    /// Scan on a worker thread, after looking in the disk cache unless `force`.
+    fn start(&mut self, path: PathBuf, mode: Mode, force: bool) -> String {
         let prog = Arc::new(Progress::default());
         let (tx, rx) = channel();
-        let (p, root) = (prog.clone(), path.clone());
+        let (p, root, dir) = (prog.clone(), path.clone(), self.cache_dir.clone());
         // a deep tree recurses deep: give the worker room, and keep the disk work off the window's thread
-        let spawned = std::thread::Builder::new().name("usage-scan".into()).stack_size(64 << 20).spawn(move || { let _ = tx.send(scan(&root, &p, &Opts::default())); });
+        let spawned = std::thread::Builder::new().name("usage-scan".into()).stack_size(64 << 20).spawn(move || {
+            if let Some(f) = dir.as_deref().filter(|_| !force).and_then(|d| cache::find(d, &root)) {
+                let _ = tx.send(Done { root: f.root, tree: f.tree, trail: f.trail, at: f.at });
+                return;
+            }
+            let tree = scan(&root, &p, &Opts::default());
+            let at = now();
+            // a cancelled scan is part of a tree: it is not kept
+            if !p.cancel.load(Relaxed) { if let Some(d) = &dir { let _ = cache::store(d, &root, at, &tree); } }
+            let _ = tx.send(Done { root, tree, trail: vec![], at });
+        });
         if spawned.is_err() { return "Could not start the scan".into(); }
         let status = format!("Scanning {}...", path.display());
         self.scanning = Some(Scanning { path, prog, rx, mode });
@@ -57,8 +99,15 @@ impl Filesystem {
     }
 
     /// Test hook: is a scan running / is a result on show.
+    /// Test hook: where scans are kept on disk (`None`: nowhere); forgets the ones held in memory.
+    pub fn set_cache_dir_for_test(&mut self, dir: Option<PathBuf>) { self.cache_dir = dir; self.kept.clear(); }
     pub fn state_for_test(&self) -> (bool, bool) { (self.scanning.is_some(), self.shown.is_some()) }
     pub fn shown_for_test(&self) -> Option<(Mode, Vec<usize>, u64)> { self.shown.as_ref().map(|s| (s.mode, s.trail.clone(), node_at(&s.tree, &s.trail).size)) }
+}
+
+fn report(path: &Path, tree: &Node, trail: &[usize], at: u64) -> String {
+    let n = node_at(tree, trail);
+    format!("{}: {} in {} files, scanned {}", path.display(), human_size(n.size), n.files, cache::age(now().saturating_sub(at)))
 }
 
 fn node_at<'a>(tree: &'a Node, trail: &[usize]) -> &'a Node {
@@ -83,8 +132,9 @@ impl Module for Filesystem {
 
     fn run(&mut self, tag: usize, kid: usize, sel: Vec<PathBuf>) -> Option<String> {
         let (USAGE, Some(p)) = (tag, sel.into_iter().next()) else { return None };
-        if let Some(s) = &self.scanning { s.prog.cancel.store(true, Relaxed); }
-        Some(self.start(p, if kid == 0 { Mode::Treemap } else { Mode::Bubbles }))
+        let mode = if kid == 0 { Mode::Treemap } else { Mode::Bubbles };
+        if let Some(s) = &self.scanning { s.prog.cancel.store(true, Relaxed); self.scanning = None; }
+        Some(self.from_memory(&p, mode).unwrap_or_else(|| self.start(p, mode, false)))
     }
 
     fn poll(&mut self) -> Option<String> {
@@ -92,10 +142,14 @@ impl Module for Filesystem {
         match s.rx.try_recv() {
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => { self.scanning = None; Some("The scan stopped unexpectedly".into()) }
-            Ok(tree) => {
+            Ok(d) => {
                 let s = self.scanning.take()?;
-                let status = format!("{}: {} in {} files", s.path.display(), human_size(tree.size), tree.files);
-                self.shown = Some(Shown { root: s.path, tree, trail: vec![], mode: s.mode, cache: None });
+                let tree = Arc::new(d.tree);
+                let status = report(&s.path, &tree, &d.trail, d.at);
+                self.kept.retain(|k| k.root != d.root);
+                self.kept.push(Kept { root: d.root.clone(), tree: tree.clone(), at: d.at });
+                if self.kept.len() > KEEP_SCANS { self.kept.remove(0); }
+                self.shown = Some(Shown { root: d.root, tree, at: d.at, trail: d.trail, mode: s.mode, cache: None });
                 Some(status)
             }
         }
@@ -124,7 +178,8 @@ impl Module for Filesystem {
             return None;
         }
         let sh = self.shown.as_mut()?;
-        let (open, close) = sh.draw(ui);
+        let (open, close, rescan) = sh.draw(ui);
+        if rescan { let (p, m) = (sh.path_of(&sh.trail), sh.mode); self.start(p, m, true); }
         if close { self.shown = None; }
         open
     }
@@ -132,13 +187,13 @@ impl Module for Filesystem {
 
 impl Shown {
     /// Draw the panel. Returns the folder to open in the file manager and whether to close.
-    fn draw(&mut self, ui: &mut Ui) -> (Option<PathBuf>, bool) {
+    fn draw(&mut self, ui: &mut Ui) -> (Option<PathBuf>, bool, bool) {
         let t = ui.theme.clone();
         let (dw, dh) = ((ui.size.x - 60.0).min(1500.0), ui.size.y - 60.0);
         let node_path = self.path_of(&self.trail);
         let body = ui.dialog_frame(dw, dh, &format!("Usage  {}", node_path.display()));
         ui.begin_overlay();
-        let (mut open, mut close) = (None, false);
+        let (mut open, mut close, mut rescan) = (None, false, false);
         let (head, rest) = body.cut_top(34.0);
         let (foot, area) = rest.inset_xy(0.0, 6.0).cut_bottom(22.0);
 
@@ -149,17 +204,17 @@ impl Shown {
             .chain((0..self.trail.len()).map(|k| node_at(&self.tree, &self.trail[..=k]).name.clone())).collect();
         let first = names.len().saturating_sub(4);
         for (k, n) in names.iter().enumerate().skip(first) {
-            let label = fm8_ui::text::ellipsize(n, 13.0, false, 150.0);
+            let label = fm8_ui::text::ellipsize(n, 13.0, false, 110.0);
             let w = fm8_ui::text::measure(&label, ui.text_size(), false) + 28.0;
             if ui.button(Id::new("usage-crumb").with(k as u64), rect(x, head.y, w, 30.0), &label, if k + 1 == names.len() { BtnStyle::Primary } else { BtnStyle::Ghost }) { goto = Some(k); }
             x += w + 4.0;
         }
         let (mut rx, bw) = (head.right(), 92.0);
-        for (label, act) in [("Close", 2), ("Open here", 1), ("Bubbles", 0), ("Treemap", 3)] {
+        for (label, act) in [("Close", 2), ("Open here", 1), ("Rescan", 4), ("Bubbles", 0), ("Treemap", 3)] {
             rx -= bw + 6.0;
             let style = if (act == 0 && self.mode == Mode::Bubbles) || (act == 3 && self.mode == Mode::Treemap) { BtnStyle::Primary } else { BtnStyle::Normal };
             if ui.button(Id::new("usage-btn").with(act as u64), rect(rx, head.y, bw, 30.0), label, style) {
-                match act { 0 => self.mode = Mode::Bubbles, 3 => self.mode = Mode::Treemap, 1 => open = Some(node_path.clone()), _ => close = true }
+                match act { 0 => self.mode = Mode::Bubbles, 3 => self.mode = Mode::Treemap, 1 => open = Some(node_path.clone()), 4 => rescan = true, _ => close = true }
             }
         }
         if let Some(k) = goto { self.trail.truncate(k); }
@@ -210,17 +265,17 @@ impl Shown {
         // the line below
         let info = match hover.and_then(|h| tiles[h].child) {
             Some(c) => { let n = &cur.children[c]; format!("{}   {}   {:.1}% of this folder{}{}", n.name, human_size(n.size), 100.0 * n.size as f64 / cur.size.max(1) as f64, if n.dir { format!("   {} files", n.files) } else { String::new() }, if n.dir && !n.children.is_empty() { "   click to go in" } else { "" }) }
-            None => format!("{}   {} in {} files   Backspace goes up, Esc closes", node_path.display(), human_size(cur.size), cur.files),
+            None => format!("{}   {} in {} files   scanned {}   Backspace goes up, Esc closes", node_path.display(), human_size(cur.size), cur.files, cache::age(now().saturating_sub(self.at))),
         };
         ui.draw().text(foot.x, foot.y + 4.0, &fm8_ui::text::ellipsize(&info, 12.0, false, foot.w), 12.0, t.fg_dim, false);
         ui.end_overlay();
         ui.frame.keys.clear();
-        (open, close)
+        (open, close, rescan)
     }
 
     fn path_of(&self, trail: &[usize]) -> PathBuf {
         let mut p = self.root.clone();
-        let mut n = &self.tree;
+        let mut n: &Node = &self.tree;
         for &i in trail { n = &n.children[i]; p.push(&n.name); }
         p
     }

@@ -35,6 +35,8 @@ fn env(tag: &str) -> (App, Ui, PathBuf) {
     std::fs::write(disk.join("mid"), vec![1u8; 100_000]).unwrap();
     std::fs::write(disk.join("small"), vec![1u8; 10_000]).unwrap();
     let mut app = App::new_in(d.clone(), None, None, false);
+    // scans are kept under the test's own folder, never in the real cache
+    fs(&mut app).set_cache_dir_for_test(Some(d.join("cache")));
     let mut ui = Ui::new(Theme::dark());
     settle(&mut app);
     frame(&mut app, &mut ui, &[]);
@@ -139,4 +141,114 @@ fn cancel_leaves_nothing_on_screen() {
         frame(&mut app, &mut ui, &[Event::Key(Key::Escape, Mods::default())]);
         assert_eq!(fs(&mut app).state_for_test(), (false, false));
     }
+}
+
+fn click(app: &mut App, ui: &mut Ui, p: Vec2) {
+    frame(app, ui, &[Event::MouseMove(p)]);
+    frame(app, ui, &[Event::MouseDown(Button::Left), Event::MouseUp(Button::Left)]);
+}
+
+/// The header buttons, counted from the right: 0 Close, 1 Open here, 2 Rescan.
+fn header_button(k: usize) -> Vec2 {
+    let (dw, dh) = ((W as f32 - 60.0).min(1500.0), H as f32 - 60.0);
+    let (body_x, body_y) = ((W as f32 - dw) / 2.0 + 14.0, (H as f32 - dh) / 2.0 + 44.0 + 14.0);
+    v2(body_x + dw - 28.0 - (k as f32 + 1.0) * 98.0 + 46.0, body_y + 15.0)
+}
+
+fn close(app: &mut App, ui: &mut Ui) {
+    frame(app, ui, &[Event::Key(Key::Escape, Mods::default())]);
+    assert_eq!(fs(app).state_for_test(), (false, false));
+}
+
+fn shown_size(app: &mut App) -> u64 { fs(app).shown_for_test().unwrap().2 }
+
+#[test]
+fn reopening_a_folder_shows_the_kept_scan_at_once() {
+    let (mut app, mut ui, disk) = env("kept");
+    usage(&mut app, &mut ui, &disk, "Treemap");
+    wait_scan(&mut app, &mut ui);
+    let before = shown_size(&mut app);
+    close(&mut app, &mut ui);
+    std::fs::write(disk.join("new"), vec![1u8; 500_000]).unwrap();
+    usage(&mut app, &mut ui, &disk, "Bubbles");
+    // no scan thread, no waiting: the panel is up in the frame of the click
+    assert_eq!(fs(&mut app).state_for_test(), (false, true));
+    assert_eq!(shown_size(&mut app), before, "the picture is the old scan, not a new walk");
+    assert_eq!(fs(&mut app).shown_for_test().unwrap().0, Mode::Bubbles, "in the mode asked for");
+}
+
+#[test]
+fn a_restart_reads_the_scan_from_disk() {
+    let (mut app, mut ui, disk) = env("disk");
+    let cache = disk.parent().unwrap().join("cache");
+    usage(&mut app, &mut ui, &disk, "Treemap");
+    wait_scan(&mut app, &mut ui);
+    let before = shown_size(&mut app);
+    close(&mut app, &mut ui);
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1, "the scan was written to the cache folder");
+    std::fs::write(disk.join("new"), vec![1u8; 500_000]).unwrap();
+    // a fresh module (what a restart gives) knows nothing in memory
+    fs(&mut app).set_cache_dir_for_test(Some(cache));
+    usage(&mut app, &mut ui, &disk, "Treemap");
+    wait_scan(&mut app, &mut ui);
+    assert_eq!(shown_size(&mut app), before, "the file added since is not in it: nothing was walked");
+}
+
+#[test]
+fn rescan_walks_the_folder_again() {
+    let (mut app, mut ui, disk) = env("rescan");
+    usage(&mut app, &mut ui, &disk, "Treemap");
+    wait_scan(&mut app, &mut ui);
+    let before = shown_size(&mut app);
+    std::fs::write(disk.join("new"), vec![1u8; 500_000]).unwrap();
+    click(&mut app, &mut ui, header_button(2));
+    wait_scan(&mut app, &mut ui);
+    assert!(shown_size(&mut app) >= before + 500_000, "now includes the new file");
+    // and the new picture is the one kept
+    close(&mut app, &mut ui);
+    usage(&mut app, &mut ui, &disk, "Treemap");
+    assert!(shown_size(&mut app) >= before + 500_000);
+}
+
+#[test]
+fn a_folder_below_a_scanned_one_needs_no_scan() {
+    let (mut app, mut ui, disk) = env("below");
+    let cache = disk.parent().unwrap().join("cache");
+    usage(&mut app, &mut ui, &disk, "Treemap");
+    wait_scan(&mut app, &mut ui);
+    let whole = shown_size(&mut app);
+    close(&mut app, &mut ui);
+    let big = disk.join("big");
+    // from memory
+    usage(&mut app, &mut ui, &big, "Treemap");
+    assert_eq!(fs(&mut app).state_for_test(), (false, true), "answered without a scan");
+    let (_, trail, size) = fs(&mut app).shown_for_test().unwrap();
+    assert_eq!(trail.len(), 1, "it is on show as a folder inside the scan of its parent");
+    assert!(size >= 600_000 && size < whole);
+    // and from disk
+    close(&mut app, &mut ui);
+    fs(&mut app).set_cache_dir_for_test(Some(cache));
+    usage(&mut app, &mut ui, &big, "Treemap");
+    wait_scan(&mut app, &mut ui);
+    assert_eq!(fs(&mut app).shown_for_test().unwrap().1.len(), 1);
+    // Backspace goes up to the folder that was scanned
+    frame(&mut app, &mut ui, &[Event::Key(Key::Backspace, Mods::default())]);
+    assert_eq!(fs(&mut app).shown_for_test().unwrap().1.len(), 0);
+    assert_eq!(shown_size(&mut app), whole);
+}
+
+#[test]
+fn of_two_kept_scans_the_nearer_one_answers() {
+    let (mut app, mut ui, disk) = env("nearer");
+    let big = disk.join("big");
+    usage(&mut app, &mut ui, &disk, "Treemap");
+    wait_scan(&mut app, &mut ui);
+    close(&mut app, &mut ui);
+    // open big from the scan of its parent, then walk big itself: now both are kept
+    usage(&mut app, &mut ui, &big, "Treemap");
+    click(&mut app, &mut ui, header_button(2));
+    wait_scan(&mut app, &mut ui);
+    close(&mut app, &mut ui);
+    usage(&mut app, &mut ui, &big, "Treemap");
+    assert_eq!(fs(&mut app).shown_for_test().unwrap().1.len(), 0, "big's own scan, not the one of its parent");
 }
