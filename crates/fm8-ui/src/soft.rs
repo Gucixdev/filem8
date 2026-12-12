@@ -114,11 +114,14 @@ impl Framebuffer {
         let y1 = ((y + h).ceil() as i32).min(clip.y1);
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
         let (hx, hy) = (w / 2.0 - rad, h / 2.0 - rad);
-        // Pixels deeper than `m` inside the shape are fully covered and not on the border: no distance needed.
-        let m = 1.0 + border.map_or(0.0, |(bw, _)| bw * s) + rad;
-        let (sx0, sx1) = (((cx - w / 2.0 + m - 0.5).ceil() as i32).max(x0), ((cx + w / 2.0 - m - 0.5).floor() as i32 + 1).min(x1));
+        // Pixels deeper than `bw + 1` inside the shape are fully covered and not on the border: no distance needed, the
+        // row's solid part is filled in one go and only the rim goes through the distance formula.
+        let q = rad - 1.0 - border.map_or(0.0, |(bw, _)| bw * s);
         for py in y0..y1 {
-            let fast = (py as f32 + 0.5 - cy).abs() <= h / 2.0 - m && sx1 > sx0;
+            let dyr = (py as f32 + 0.5 - cy).abs() - hy;
+            let hw = if dyr > q { -1.0 } else if dyr <= 0.0 { hx + q } else { hx + (q * q - dyr * dyr).sqrt() };
+            let (sx0, sx1) = (((cx - hw - 0.5).ceil() as i32).max(x0), ((cx + hw - 0.5).floor() as i32 + 1).min(x1));
+            let fast = hw > 0.0 && sx1 > sx0;
             let (a, b) = if fast { (sx0, sx1) } else { (x1, x1) };
             for px in (x0..a).chain(b..x1) {
                 let (dx, dy) = ((px as f32 + 0.5 - cx).abs() - hx, (py as f32 + 0.5 - cy).abs() - hy);

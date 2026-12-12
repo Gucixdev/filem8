@@ -72,6 +72,14 @@ fn rect_fast_path_matches_the_distance_formula() {
         (rect(-20.0, -10.0, 90.0, 60.0), 10.0, c, None),
         (rect(30.0, 20.0, 200.0, 200.0), 30.0, half, Some((3.0, rgba(10, 200, 10, 200)))),
         (rect(40.0, 30.0, 3.0, 3.0), 1.0, c, None),
+        // circles and pills: the corners are the whole shape
+        (rect(20.0, 10.0, 70.0, 70.0), 35.0, c, None),
+        (rect(20.4, 10.7, 66.0, 66.0), 33.0, half, None),
+        (rect(20.0, 10.0, 70.0, 70.0), 35.0, c, Some((2.0, rgba(255, 255, 255, 255)))),
+        (rect(10.0, 30.0, 100.0, 24.0), 12.0, c, None),
+        (rect(30.0, 10.0, 24.0, 70.0), 12.0, c, Some((1.5, rgba(255, 255, 255, 255)))),
+        (rect(40.0, 30.0, 9.0, 9.0), 4.5, c, None),
+        (rect(40.0, 30.0, 2.0, 2.0), 1.0, c, None),
     ] {
         for s in [1.0, 1.5, 2.0] { check(vec![Cmd::Rect { r, color, radius: rad, border }], s); }
     }

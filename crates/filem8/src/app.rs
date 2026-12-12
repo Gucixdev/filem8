@@ -459,6 +459,12 @@ impl App {
         items.into_iter().map(|(p, _, _)| (p.label, p.kids.into_iter().map(|k| k.0).collect())).collect()
     }
 
+    /// Test hook: the labels of the wheel for empty space, each with its choices.
+    pub fn wheel_labels_empty_for_test(&mut self) -> Vec<(String, Vec<String>)> {
+        let (items, _) = self.wheel_items(&Ctx::Empty);
+        items.into_iter().map(|(p, _, _)| (p.label, p.kids.into_iter().map(|k| k.0).collect())).collect()
+    }
+
     pub fn viewer_open(&self) -> bool { self.viewer.is_some() }
 
     /// Test hook: open the wheel for `path` at `pos`, as a right click would.
@@ -631,10 +637,13 @@ impl App {
             if v.frame(ui) { self.viewer = Some(v); }
             return;
         }
-        let modal = self.settings.is_some() || self.confirm.is_some() || self.trash_dlg.is_some();
+        let modal = self.settings.is_some() || self.confirm.is_some() || self.trash_dlg.is_some() || self.modules.iter().any(|m| m.has_panel());
         if self.settings.is_some() { self.settings_panel(ui); }
         if self.confirm.is_some() { self.confirm_dialog(ui); }
         if self.trash_dlg.is_some() { self.trash_dialog(ui); }
+        let mut goto = None;
+        for m in &mut self.modules { if m.has_panel() { goto = goto.or(m.panel(ui)); } }
+        if let Some(p) = goto { self.open_path(p, true, false); }
         if modal { ui.frame.keys.clear(); }
         else if !ui.typing { self.shortcuts(ui); }
         if std::mem::take(&mut self.pending_open) { self.open_cursor(); }
@@ -977,16 +986,16 @@ impl App {
         let one = |name: &str, act: Act| (PieItem::new(name), act, vec![]);
         let off = |name: &str, act: Act| (PieItem::new(name).disabled(), act, vec![]);
         let paste_ok = self.clip.is_some();
+        let group = |name: &str, kids: Vec<(&str, Act)>| {
+            let mut it = PieItem::new(name);
+            it.kids = kids.iter().map(|(k, _)| (k.to_string(), true)).collect();
+            (it, Act::Nop, kids.into_iter().map(|(_, a)| a).collect::<Vec<_>>())
+        };
         let mut v = vec![];
         let hub = match c {
             Ctx::Entry(path, is_dir) => {
                 let sel = self.tabs[self.active].model.selection();
                 let sel = if sel.is_empty() { vec![path.clone()] } else { sel };
-                let group = |name: &str, kids: Vec<(&str, Act)>| {
-                    let mut it = PieItem::new(name);
-                    it.kids = kids.iter().map(|(k, _)| (k.to_string(), true)).collect();
-                    (it, Act::Nop, kids.into_iter().map(|(_, a)| a).collect::<Vec<_>>())
-                };
                 v.push(one("Open", Act::Open));
                 v.push(one("Copy", Act::Copy));
                 v.push(one("Cut", Act::Cut));
@@ -1012,6 +1021,14 @@ impl App {
                 v.push(if paste_ok { one("Paste", Act::Paste) } else { off("Paste", Act::Paste) });
                 v.push(one("Reload", Act::Reload));
                 v.push(one("Select all", Act::SelectAll));
+                let here = self.tabs[self.active].model.dir.clone();
+                for (mi, m) in self.modules.iter().enumerate() {
+                    if !self.module_on(mi) { continue; }
+                    for g in m.wheel_here(&here) {
+                        let kids: Vec<(&str, Act)> = g.kids.iter().enumerate().map(|(k, l)| (l.as_str(), Act::Mod(mi, g.tag, k))).collect();
+                        v.push(group(&g.label, kids));
+                    }
+                }
                 "here".into()
             }
         };
@@ -1094,7 +1111,7 @@ impl App {
                 let path = match &c { Ctx::Entry(p, _) => Some(p.clone()), Ctx::Bookmark(b) => self.bookmarks.get(*b).map(|b| b.path.clone()), _ => None };
                 match act {
                     Act::Mod(mi, tag, kid) => {
-                        let sel = self.sel_or(&path);
+                        let sel = if matches!(c, Ctx::Empty) { vec![dir.clone()] } else { self.sel_or(&path) };
                         if let Some(st) = self.modules[mi].run(tag, kid, sel) { self.status = st; }
                     }
                     Act::Open => if let Some(p) = path { let d = p.is_dir(); self.open_path(p, d, false); },

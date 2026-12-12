@@ -800,6 +800,7 @@ dependencies = [
  "fm8-core",
  "fm8-preview",
  "fm8-ui",
+ "fm8-usage",
  "libc",
  "pollster",
  "softbuffer",
@@ -906,6 +907,10 @@ dependencies = [
  "bytemuck",
  "fm8-codec",
 ]
+
+[[package]]
+name = "fm8-usage"
+version = "0.1.0"
 
 [[package]]
 name = "foldhash"

@@ -24,6 +24,7 @@ Headless render of the real UI: `filem8 --screenshot out.png [DIR] [WxH] [SCALE]
 |---|---|
 | `fm8-ui` | immediate-mode widgets (list menu, pie menu in `src/ui/pie.rs`), layout, theme, display list, CPU rasteriser (software fallback + golden tests); see its README |
 | `fm8-convert` | offline format conversion and picture jobs (own code plus installed tools); see its README |
+| `fm8-usage` | disk usage: folder scan with progress and cancel, squarified treemap and bubble layouts; see its README |
 | `fm8-core` | model: async listing, sort/filter/selection, file ops + undo, own freedesktop trash, bookmarks, mounts, recents, inotify watch, fuzzy, icon-theme lookup, thumbnail cache naming (own MD5) |
 | `fm8-codec` | own std-only decoders: PNG/JPEG(baseline)/GIF/BMP/QOI/TGA/PNM/TIFF/ICO/HDR, tar, zip, inflate |
 | `fm8-preview` | preview loaders: images, text, archives, own glTF/GLB/OBJ/STL + software 3D renderer, PDF page 1 (poppler), audio waveform (`full`) |
@@ -35,15 +36,16 @@ Light build keeps resvg (SVG icons for breeze/Papirus) as its one heavy dependen
 
 The core is browsing, tabs, copy/cut/paste, rename, trash, bookmarks and the viewer. Everything optional is a module
 (`crates/filem8/src/modules/`): compiled in by a cargo feature, and switched on or off in Settings > Modules
-(`mod.<id> = false` in the settings file) without a rebuild. A module keeps its own state and meets the app in three
-places: the groups it adds to the wheel for a selection, what a picked choice does, and the report of a finished
-background job. Modules are compiled in, not loaded at run time.
+(`mod.<id> = false` in the settings file) without a rebuild. A module keeps its own state and meets the app in a few
+places: the groups it adds to the wheel (for a selection or for empty space), what a picked choice does, the report of a
+finished background job and, if it has one, a panel it draws itself. Modules are compiled in, not loaded at run time.
 
 | module | feature | adds |
 |---|---|---|
 | `conversions` | `conversions` (default) | Convert, Picture and Pack groups in the wheel (`fm8-convert`) |
+| `filesystem` | `filesystem` (default) | Usage in the wheel of a folder or of empty space: scans on a worker thread, then a treemap or bubbles of the contents; click a folder to go in, Backspace back, Open here to take the tab there (`fm8-usage`) |
 
-`cargo build -p filem8 --no-default-features` builds the plain file manager. Planned modules: filesystem (treemap, usage, mounts), torrents (needs a free MIT library first), command palette, sessions, Quick Look.
+`cargo build -p filem8 --no-default-features` builds the plain file manager. Planned: more in the filesystem module (mounts), torrents (needs a free MIT library first), command palette, sessions, Quick Look.
 
 ## Feature table (honest)
 
